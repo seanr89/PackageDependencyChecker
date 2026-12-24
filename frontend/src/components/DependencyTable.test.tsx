@@ -1,0 +1,304 @@
+import { useState } from 'react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import type {
+  AnalysisSummary,
+  PackageAnalysisResult,
+  RiskLevel,
+} from '../types/analysis';
+import type { CveSeverityBucket } from '../utils/risk';
+import { DependencyTable } from './DependencyTable';
+import { SummaryCards } from './SummaryCards';
+
+function makePkg(overrides: Partial<PackageAnalysisResult>): PackageAnalysisResult {
+  const name = overrides.name ?? 'pkg';
+  const currentVersion = overrides.currentVersion ?? '1.0.0';
+  return {
+    id: `npm:${name.toLowerCase()}@${currentVersion}`,
+    name,
+    ecosystem: 'npm',
+    currentVersion,
+    latestVersion: '2.0.0',
+    semVerJump: 'Major',
+    isDirect: true,
+    scope: 'runtime',
+    dependencyChain: [name],
+    riskLevel: 'High',
+    riskScore: 60,
+    riskFactors: [],
+    securityAdvisories: [],
+    breakingChanges: [],
+    usageLocations: [],
+    ...overrides,
+  };
+}
+
+const SAMPLE_PACKAGES: PackageAnalysisResult[] = [
+  makePkg({
+    name: 'transitive-tie',
+    isDirect: false,
+    riskLevel: 'High',
+    riskScore: 60,
+    currentVersion: '1.2.0',
+    latestVersion: '2.0.0',
+    latestCompatibleVersion: '2.0.0',
+    semVerJump: 'Major',
+    breakingChanges: [
+      { version: '2.0.0', title: 'Dropped Node 16', description: 'Needs Node 18', matchedSymbols: [] },
+    ],
+  }),
+  makePkg({
+    name: 'direct-tie',
+    isDirect: true,
+    riskLevel: 'High',
+    riskScore: 60,
+    currentVersion: '3.0.0',
+    latestVersion: '5.0.0',
+    latestCompatibleVersion: '4.2.1',
+    semVerJump: 'Major',
+    usageLocations: [
+      { filePath: 'src/a.ts', lineNumber: 1, snippet: "import x from 'direct-tie';" },
+      { filePath: 'src/a.ts', lineNumber: 12, snippet: 'x.run();' },
+      { filePath: 'src/b.ts', lineNumber: 3, snippet: "import y from 'direct-tie';" },
+    ],
+  }),
+  makePkg({
+    name: 'critical-pkg',
+    isDirect: true,
+    riskLevel: 'Critical',
+    riskScore: 95,
+    currentVersion: '1.0.0',
+    latestVersion: '3.0.0',
+    semVerJump: 'Major',
+  }),
+  makePkg({
+    name: 'quick-win-pkg',
+    isDirect: false,
+    scope: 'dev',
+    riskLevel: 'Low',
+    riskScore: 5,
+    currentVersion: '2.1.0',
+    latestVersion: '2.1.3',
+    semVerJump: 'Patch',
+    securityAdvisories: [
+      { id: 'GHSA-qw', severity: 'High', summary: 'Fixable advisory', fixedInVersion: '2.1.2' },
+    ],
+  }),
+  makePkg({
+    name: 'unpatched-latest-cve',
+    isDirect: true,
+    riskLevel: 'Low',
+    riskScore: 0,
+    currentVersion: '4.0.0',
+    latestVersion: '4.0.0',
+    semVerJump: 'None',
+    securityAdvisories: [
+      { id: 'GHSA-none', severity: 'Critical', summary: 'No upstream fix yet' },
+    ],
+  }),
+];
+
+const SAMPLE_SUMMARY: AnalysisSummary = {
+  totalPackages: SAMPLE_PACKAGES.length,
+  upgradeablePackages: 4,
+  riskCounts: {
+    Critical: 1,
+    High: 2,
+    Medium: 0,
+    Low: 2,
+  },
+  totalCvesFixedByUpgrades: 1,
+};
+
+function DashboardHarness({
+  packages = SAMPLE_PACKAGES,
+  summary = SAMPLE_SUMMARY,
+  onSelectPackage = vi.fn(),
+}: {
+  packages?: PackageAnalysisResult[];
+  summary?: AnalysisSummary;
+  onSelectPackage?: (pkg: PackageAnalysisResult) => void;
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [riskTierFilter, setRiskTierFilter] = useState<RiskLevel | null>(null);
+  const [cveSeverityFilter, setCveSeverityFilter] =
+    useState<CveSeverityBucket | null>(null);
+  const [quickWinsOnly, setQuickWinsOnly] = useState(false);
+  const [upgradeableOnly, setUpgradeableOnly] = useState(false);
+  const [directOnly, setDirectOnly] = useState(false);
+  const [hasCvesOnly, setHasCvesOnly] = useState(false);
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
+
+  const clearAll = () => {
+    setSearchQuery('');
+    setRiskTierFilter(null);
+    setCveSeverityFilter(null);
+    setQuickWinsOnly(false);
+    setUpgradeableOnly(false);
+    setDirectOnly(false);
+    setHasCvesOnly(false);
+  };
+
+  return (
+    <div>
+      <SummaryCards
+        summary={summary}
+        packages={packages}
+        riskTierFilter={riskTierFilter}
+        quickWinsOnly={quickWinsOnly}
+        onToggleRiskTier={(level) =>
+          setRiskTierFilter((prev) => (prev === level ? null : level))
+        }
+        onToggleQuickWins={() => setQuickWinsOnly((prev) => !prev)}
+      />
+      <DependencyTable
+        packages={packages}
+        searchQuery={searchQuery}
+        riskTierFilter={riskTierFilter}
+        cveSeverityFilter={cveSeverityFilter}
+        quickWinsOnly={quickWinsOnly}
+        upgradeableOnly={upgradeableOnly}
+        directOnly={directOnly}
+        hasCvesOnly={hasCvesOnly}
+        selectedPackageId={selectedPackageId}
+        onSearchChange={setSearchQuery}
+        onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
+        onToggleDirect={() => setDirectOnly((prev) => !prev)}
+        onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
+        onSelectAllChip={clearAll}
+        onClearRiskFilter={() => setRiskTierFilter(null)}
+        onClearCveFilter={() => setCveSeverityFilter(null)}
+        onClearQuickWins={() => setQuickWinsOnly(false)}
+        onClearAllFilters={clearAll}
+        onSelectPackage={(pkg) => {
+          setSelectedPackageId(pkg.id);
+          onSelectPackage(pkg);
+        }}
+      />
+    </div>
+  );
+}
+
+describe('DependencyTable & SummaryCards', () => {
+  it('sorts by riskScore desc then isDirect desc by default and renders stepping-stone version & usage file count', () => {
+    render(<DashboardHarness />);
+
+    const rows = screen.getAllByRole('row').slice(1); // skip header row
+    const orderedIds = rows.map((row) => row.getAttribute('data-package-id'));
+
+    expect(orderedIds).toEqual([
+      'npm:critical-pkg@1.0.0', // 95
+      'npm:direct-tie@3.0.0', // 60, direct
+      'npm:transitive-tie@1.2.0', // 60, transitive
+      'npm:quick-win-pkg@2.1.0', // 5
+      'npm:unpatched-latest-cve@4.0.0', // 0
+    ]);
+
+    // Stepping-stone compatible version shown only when different from latestVersion
+    const directRow = rows[1];
+    expect(within(directRow).getByText('Compatible:')).toBeInTheDocument();
+    expect(within(directRow).getByText('4.2.1')).toBeInTheDocument();
+    // 3 usage hits across 2 unique files
+    expect(within(directRow).getByText('2 files')).toBeInTheDocument();
+
+    const transitiveRow = rows[2];
+    expect(within(transitiveRow).queryByText('Compatible:')).not.toBeInTheDocument();
+    expect(within(transitiveRow).getByText('Transitive')).toBeInTheDocument();
+
+    // dev badge shown for quick-win-pkg
+    expect(within(rows[3]).getByText('dev')).toBeInTheDocument();
+  });
+
+  it('hides Usage Matches column when no package has usage locations', () => {
+    const noUsage = SAMPLE_PACKAGES.map((pkg) => ({ ...pkg, usageLocations: [] }));
+    render(<DashboardHarness packages={noUsage} />);
+
+    expect(
+      screen.queryByRole('columnheader', { name: /usage matches/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('supports case-insensitive search and filter chips with empty state', async () => {
+    const user = userEvent.setup();
+    render(<DashboardHarness />);
+
+    const search = screen.getByRole('searchbox', { name: /search packages/i });
+    await user.type(search, 'QUICK-WIN');
+    expect(screen.getByText('quick-win-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('critical-pkg')).not.toBeInTheDocument();
+
+    await user.clear(search);
+    await user.click(screen.getByRole('button', { name: 'Upgradeable Only' }));
+    expect(screen.queryByText('unpatched-latest-cve')).not.toBeInTheDocument();
+    expect(screen.getByText('quick-win-pkg')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Direct Only' }));
+    expect(screen.queryByText('quick-win-pkg')).not.toBeInTheDocument();
+    expect(screen.getByText('direct-tie')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Has CVEs' }));
+    expect(
+      screen.getByText('No packages match the current filters'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('unpatched-latest-cve')).toBeInTheDocument();
+  });
+
+  it('filters by clicking SummaryCards KPI card and clears on second click', async () => {
+    const user = userEvent.setup();
+    render(<DashboardHarness />);
+
+    const highCard = screen.getByRole('button', { name: /high risk/i });
+    expect(highCard).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(highCard);
+    expect(highCard).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('direct-tie')).toBeInTheDocument();
+    expect(screen.getByText('transitive-tie')).toBeInTheDocument();
+    expect(screen.queryByText('critical-pkg')).not.toBeInTheDocument();
+    expect(screen.queryByText('quick-win-pkg')).not.toBeInTheDocument();
+
+    await user.click(highCard);
+    expect(highCard).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('critical-pkg')).toBeInTheDocument();
+  });
+
+  it('Quick Wins toggle shows only Low-risk upgradeable packages with CVEs and strictly excludes semVerJump None', async () => {
+    const user = userEvent.setup();
+    render(<DashboardHarness />);
+
+    const quickWinsButton = screen.getByRole('button', { name: /quick wins/i });
+    // Count must be 1 (quick-win-pkg), NOT 2 (unpatched-latest-cve has semVerJump === 'None')
+    expect(within(quickWinsButton).getByText('1')).toBeInTheDocument();
+
+    await user.click(quickWinsButton);
+    expect(quickWinsButton).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('quick-win-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('unpatched-latest-cve')).not.toBeInTheDocument();
+    expect(screen.queryByText('critical-pkg')).not.toBeInTheDocument();
+    expect(screen.queryByText('direct-tie')).not.toBeInTheDocument();
+  });
+
+  it('invokes onSelectPackage on row click and Enter key', async () => {
+    const user = userEvent.setup();
+    const onSelectPackage = vi.fn();
+    render(<DashboardHarness onSelectPackage={onSelectPackage} />);
+
+    const rows = screen.getAllByRole('row').slice(1);
+    await user.click(rows[0]);
+    expect(onSelectPackage).toHaveBeenCalledTimes(1);
+    expect(onSelectPackage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'critical-pkg' }),
+    );
+    expect(rows[0]).toHaveAttribute('aria-selected', 'true');
+
+    rows[1].focus();
+    await user.keyboard('{Enter}');
+    expect(onSelectPackage).toHaveBeenCalledTimes(2);
+    expect(onSelectPackage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'direct-tie' }),
+    );
+  });
+});
