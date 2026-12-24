@@ -12,4 +12,5 @@ public sealed class AnalyzerOptions
     public long MaxFileSizeBytes { get; set; } = 1_048_576;
     public int MaxUsageLocationsPerPackage { get; set; } = 20;
     public string[] AllowedCorsOrigins { get; set; } = [];
+    public string? FrontendDistPath { get; set; }
 }
