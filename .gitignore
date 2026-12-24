@@ -37,3 +37,6 @@ dist/
 .env
 .env.local
 coverage/
+
+# Local Makefile runtime PIDs and logs
+.run/

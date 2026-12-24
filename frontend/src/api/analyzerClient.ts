@@ -2,6 +2,9 @@ import type {
   AnalysisJobAccepted,
   AnalysisProgressEvent,
   AnalysisResponse,
+  DirectoryPickResponse,
+  PackageUpdateRequest,
+  PackageUpdateResponse,
   ReportExportRequest,
   RepoDiscoveryResponse,
 } from '../types/analysis';
@@ -105,6 +108,24 @@ export async function discoverRepo(repoPath: string): Promise<RepoDiscoveryRespo
   }
 
   return (await response.json()) as RepoDiscoveryResponse;
+}
+
+export async function pickRepoDirectory(initialPath?: string): Promise<DirectoryPickResponse> {
+  const trimmedInitialPath = initialPath?.trim();
+  const response = await fetch(buildUrl('/api/repo/pick-directory'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(trimmedInitialPath ? { initialPath: trimmedInitialPath } : {}),
+  });
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as DirectoryPickResponse;
 }
 
 export interface StartAnalysisUploadInput {
@@ -213,6 +234,29 @@ export async function getAnalysis(analysisId: string): Promise<AnalysisResponse>
   }
 
   return (await response.json()) as AnalysisResponse;
+}
+
+export async function updateAnalysisPackages(
+  analysisId: string,
+  request: PackageUpdateRequest,
+): Promise<PackageUpdateResponse> {
+  const response = await fetch(
+    buildUrl(`/api/analysis/${encodeURIComponent(analysisId)}/update`),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as PackageUpdateResponse;
 }
 
 export async function exportReport(

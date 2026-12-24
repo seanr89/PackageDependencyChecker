@@ -124,7 +124,9 @@ public sealed record AnalysisResponse(
     string? TargetRuntime,
     AnalysisSummary Summary,
     IReadOnlyList<PackageAnalysisResult> Packages,
-    IReadOnlyList<AnalysisWarning> Warnings);
+    IReadOnlyList<AnalysisWarning> Warnings,
+    string? RepoPath = null,
+    string? PrimaryManifestFile = null);
 
 public sealed record AnalysisSummary(
     int TotalPackages,

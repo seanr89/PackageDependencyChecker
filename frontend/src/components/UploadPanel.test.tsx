@@ -11,11 +11,13 @@ vi.mock('../api/analyzerClient', async () => {
   return {
     ...actual,
     discoverRepo: vi.fn(),
+    pickRepoDirectory: vi.fn(),
     startAnalysisUpload: vi.fn(),
   };
 });
 
 const mockedDiscoverRepo = vi.mocked(analyzerClient.discoverRepo);
+const mockedPickRepoDirectory = vi.mocked(analyzerClient.pickRepoDirectory);
 const mockedStartAnalysisUpload = vi.mocked(analyzerClient.startAnalysisUpload);
 
 function createFile(name: string, content = '{}', type = 'application/json'): File {
@@ -228,6 +230,50 @@ describe('UploadPanel', () => {
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(
         'Repository directory does not exist.',
+      );
+    });
+  });
+
+  it('populates Local Repository Path from the native directory picker and ignores cancellation', async () => {
+    const user = userEvent.setup();
+    mockedPickRepoDirectory
+      .mockResolvedValueOnce({ cancelled: false, repoPath: '/Users/dev/my-repo' })
+      .mockResolvedValueOnce({ cancelled: true, repoPath: null });
+
+    render(<UploadPanel onAnalysisStarted={vi.fn()} />);
+
+    const pathInput = screen.getByLabelText(/local repository path/i);
+    const browseButton = screen.getByRole('button', { name: /^browse$/i });
+
+    await user.click(browseButton);
+
+    await waitFor(() => {
+      expect(mockedPickRepoDirectory).toHaveBeenCalledWith(undefined);
+      expect(pathInput).toHaveValue('/Users/dev/my-repo');
+    });
+
+    // Clicking Browse again passes the current path as initialPath; cancellation preserves it
+    await user.click(browseButton);
+
+    await waitFor(() => {
+      expect(mockedPickRepoDirectory).toHaveBeenLastCalledWith('/Users/dev/my-repo');
+      expect(pathInput).toHaveValue('/Users/dev/my-repo');
+    });
+  });
+
+  it('surfaces an inline alert when the directory picker fails', async () => {
+    const user = userEvent.setup();
+    mockedPickRepoDirectory.mockRejectedValue(
+      new analyzerClient.ApiError(501, 'No native folder picker is available.'),
+    );
+
+    render(<UploadPanel onAnalysisStarted={vi.fn()} />);
+
+    await user.click(screen.getByRole('button', { name: /^browse$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'No native folder picker is available.',
       );
     });
   });

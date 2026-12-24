@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   FileCode2,
+  FolderOpen,
   FolderSearch,
   Loader2,
   Package,
@@ -10,7 +11,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { discoverRepo, startAnalysisUpload } from '../api/analyzerClient';
+import { discoverRepo, pickRepoDirectory, startAnalysisUpload } from '../api/analyzerClient';
 import type {
   AnalysisJobAccepted,
   DiscoveredManifest,
@@ -83,6 +84,7 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
   const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([]);
   const [hasSearchedRepo, setHasSearchedRepo] = useState(false);
   const [selectedManifestId, setSelectedManifestId] = useState<string | null>(null);
+  const [isPickingDirectory, setIsPickingDirectory] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
 
@@ -221,6 +223,27 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
     setStagedFiles([]);
     setRejectedMessages([]);
     setSubmitError(null);
+  };
+
+  const handleBrowseDirectory = async () => {
+    setIsPickingDirectory(true);
+    setDiscoveryError(null);
+    setSubmitError(null);
+
+    try {
+      const result = await pickRepoDirectory(repoPath.trim() || undefined);
+      if (!result.cancelled && result.repoPath) {
+        setRepoPath(result.repoPath);
+      }
+    } catch (error) {
+      setDiscoveryError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to open the folder picker. Enter the directory path manually.',
+      );
+    } finally {
+      setIsPickingDirectory(false);
+    }
   };
 
   const handleDiscoverProjects = async () => {
@@ -445,7 +468,7 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
             >
               Local Repository Path <span className="font-normal text-slate-500">(optional)</span>
             </label>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p id="repo-path-help" className="mt-0.5 text-xs text-slate-500">
               Attach a local repository to scan source usage for breaking upgrades, or discover manifests directly.
             </p>
           </div>
@@ -453,7 +476,15 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               id="repo-path-input"
+              name="repoPath"
               type="text"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              aria-describedby={
+                discoveryError ? 'repo-path-help repo-path-error' : 'repo-path-help'
+              }
+              aria-invalid={discoveryError ? true : undefined}
               value={repoPath}
               onChange={(e) => {
                 setRepoPath(e.target.value);
@@ -464,8 +495,21 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
             />
             <button
               type="button"
+              onClick={handleBrowseDirectory}
+              disabled={isPickingDirectory || isDiscovering}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isPickingDirectory ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <FolderOpen className="h-4 w-4" aria-hidden="true" />
+              )}
+              Browse
+            </button>
+            <button
+              type="button"
               onClick={handleDiscoverProjects}
-              disabled={isDiscovering || !repoPath.trim()}
+              disabled={isDiscovering || isPickingDirectory || !repoPath.trim()}
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isDiscovering ? (
@@ -479,6 +523,7 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
 
           {discoveryError && (
             <div
+              id="repo-path-error"
               role="alert"
               className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800"
             >

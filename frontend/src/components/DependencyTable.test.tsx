@@ -115,10 +115,16 @@ function DashboardHarness({
   packages = SAMPLE_PACKAGES,
   summary = SAMPLE_SUMMARY,
   onSelectPackage = vi.fn(),
+  canUpdatePackages,
+  updatingPackageIds,
+  onUpdatePackages,
 }: {
   packages?: PackageAnalysisResult[];
   summary?: AnalysisSummary;
   onSelectPackage?: (pkg: PackageAnalysisResult) => void;
+  canUpdatePackages?: boolean;
+  updatingPackageIds?: ReadonlySet<string>;
+  onUpdatePackages?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [riskTierFilter, setRiskTierFilter] = useState<RiskLevel | null>(null);
@@ -175,6 +181,9 @@ function DashboardHarness({
           setSelectedPackageId(pkg.id);
           onSelectPackage(pkg);
         }}
+        canUpdatePackages={canUpdatePackages}
+        updatingPackageIds={updatingPackageIds}
+        onUpdatePackages={onUpdatePackages}
       />
     </div>
   );
@@ -300,5 +309,86 @@ describe('DependencyTable & SummaryCards', () => {
     expect(onSelectPackage).toHaveBeenLastCalledWith(
       expect.objectContaining({ name: 'direct-tie' }),
     );
+  });
+
+  it('supports updating individual records and bulk updating selected records without opening the drawer', async () => {
+    const user = userEvent.setup();
+    const onSelectPackage = vi.fn();
+    const onUpdatePackages = vi.fn();
+
+    render(
+      <DashboardHarness
+        onSelectPackage={onSelectPackage}
+        canUpdatePackages={true}
+        onUpdatePackages={onUpdatePackages}
+      />,
+    );
+
+    // Update a single record individually
+    const updateCriticalBtn = screen.getByRole('button', {
+      name: /update critical-pkg to 3\.0\.0/i,
+    });
+    await user.click(updateCriticalBtn);
+
+    expect(onUpdatePackages).toHaveBeenCalledTimes(1);
+    expect(onUpdatePackages).toHaveBeenLastCalledWith([
+      expect.objectContaining({ name: 'critical-pkg' }),
+    ]);
+    expect(onSelectPackage).not.toHaveBeenCalled();
+
+    // Up-to-date package checkbox should be disabled
+    expect(screen.getByRole('checkbox', { name: /select unpatched-latest-cve/i })).toBeDisabled();
+
+    // Select two records and trigger bulk update
+    await user.click(screen.getByRole('checkbox', { name: /select critical-pkg/i }));
+    await user.click(screen.getByRole('checkbox', { name: /select direct-tie/i }));
+    expect(onSelectPackage).not.toHaveBeenCalled();
+
+    const bulkButton = screen.getByRole('button', { name: /update selected \(2\)/i });
+    await user.click(bulkButton);
+
+    expect(onUpdatePackages).toHaveBeenCalledTimes(2);
+    expect(onUpdatePackages).toHaveBeenLastCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'critical-pkg' }),
+        expect.objectContaining({ name: 'direct-tie' }),
+      ]),
+    );
+  });
+
+  it('supports select-all for visible upgradeable packages and disables update controls when no repo path is linked', async () => {
+    const user = userEvent.setup();
+    const onUpdatePackages = vi.fn();
+
+    const { rerender } = render(
+      <DashboardHarness
+        canUpdatePackages={false}
+        onUpdatePackages={onUpdatePackages}
+      />,
+    );
+
+    expect(
+      screen.getByRole('button', { name: /update critical-pkg to 3\.0\.0/i }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('checkbox', { name: /select all upgradeable packages/i }),
+    ).toBeDisabled();
+
+    rerender(
+      <DashboardHarness
+        canUpdatePackages={true}
+        onUpdatePackages={onUpdatePackages}
+      />,
+    );
+
+    const selectAll = screen.getByRole('checkbox', {
+      name: /select all upgradeable packages/i,
+    });
+    await user.click(selectAll);
+
+    // 4 of 5 sample packages are upgradeable
+    expect(
+      screen.getByRole('button', { name: /update selected \(4\)/i }),
+    ).toBeInTheDocument();
   });
 });

@@ -105,6 +105,19 @@ public sealed class AnalysisJobStore : IAnalysisJobStore
         entry.Complete(response, completedEvent);
     }
 
+    public void UpdateResult(string analysisId, AnalysisResponse response)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(analysisId);
+        ArgumentNullException.ThrowIfNull(response);
+
+        if (!_cache.TryGetValue(BuildCacheKey(analysisId), out JobEntry? entry) || entry is null)
+        {
+            return;
+        }
+
+        entry.UpdateResult(response);
+    }
+
     public void Fail(string analysisId, string errorMessage)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(analysisId);
@@ -251,6 +264,19 @@ public sealed class AnalysisJobStore : IAnalysisJobStore
                 }
 
                 CloseSubscribersLocked();
+            }
+        }
+
+        public void UpdateResult(AnalysisResponse response)
+        {
+            lock (_sync)
+            {
+                if (_status != AnalysisStage.Completed)
+                {
+                    return;
+                }
+
+                _result = response;
             }
         }
 

@@ -111,6 +111,7 @@ public sealed class AnalysisJobRunner : BackgroundService
         // Stage 1: Parsing
         var filesToParse = request.Files;
         var expectedEcosystem = request.ExpectedEcosystem;
+        string? primaryManifestFile = null;
 
         EmitProgress(request.AnalysisId, AnalysisStage.Parsing, 10, 0, filesToParse.Count, "Parsing manifest files...");
 
@@ -131,7 +132,12 @@ public sealed class AnalysisJobRunner : BackgroundService
 
             filesToParse = loaded.Files;
             expectedEcosystem = loaded.Manifest.Ecosystem;
+            primaryManifestFile = loaded.Manifest.PrimaryFile;
             warnings.AddRange(loaded.Warnings);
+        }
+        else if (filesToParse.Count > 0)
+        {
+            primaryManifestFile = filesToParse[0].FileName;
         }
 
         if (filesToParse.Count == 0)
@@ -478,7 +484,9 @@ public sealed class AnalysisJobRunner : BackgroundService
             TargetRuntime: parsedManifest.TargetRuntime,
             Summary: summary,
             Packages: sortedPackages,
-            Warnings: warnings);
+            Warnings: warnings,
+            RepoPath: request.RepoPath,
+            PrimaryManifestFile: primaryManifestFile);
 
         EmitProgress(
             request.AnalysisId,

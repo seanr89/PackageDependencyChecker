@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createColumnHelper,
   flexRender,
@@ -12,8 +12,11 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpCircle,
   ArrowUpDown,
+  CheckCircle2,
   FileCode2,
+  Loader2,
   PackageSearch,
   Search,
   ShieldAlert,
@@ -56,6 +59,17 @@ export interface DependencyTableProps {
   onClearQuickWins: () => void;
   onClearAllFilters: () => void;
   onSelectPackage: (pkg: PackageAnalysisResult) => void;
+  canUpdatePackages?: boolean;
+  updatingPackageIds?: ReadonlySet<string>;
+  onUpdatePackages?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
+}
+
+function getPreferredTargetVersion(pkg: PackageAnalysisResult): string {
+  return pkg.latestCompatibleVersion ?? pkg.latestVersion;
+}
+
+function isPackageUpdatable(pkg: PackageAnalysisResult): boolean {
+  return pkg.semVerJump !== 'None' && pkg.currentVersion !== getPreferredTargetVersion(pkg);
 }
 
 const columnHelper = createColumnHelper<PackageAnalysisResult>();
@@ -85,8 +99,13 @@ export function DependencyTable({
   onClearQuickWins,
   onClearAllFilters,
   onSelectPackage,
+  canUpdatePackages = false,
+  updatingPackageIds,
+  onUpdatePackages,
 }: DependencyTableProps) {
   const [sorting, setSorting] = useState<SortingState>(DEFAULT_SORT);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const selectAllRef = useRef<HTMLInputElement>(null);
 
   const filters = useMemo(
     () => ({
@@ -122,8 +141,134 @@ export function DependencyTable({
     [packages],
   );
 
+  const showUpdateControls = Boolean(onUpdatePackages);
+
+  const updatablePackagesById = useMemo(() => {
+    const map = new Map<string, PackageAnalysisResult>();
+    for (const pkg of packages) {
+      if (isPackageUpdatable(pkg)) {
+        map.set(pkg.id, pkg);
+      }
+    }
+    return map;
+  }, [packages]);
+
+  const selectedPackages = useMemo(() => {
+    const list: PackageAnalysisResult[] = [];
+    for (const id of checkedIds) {
+      const pkg = updatablePackagesById.get(id);
+      if (pkg) {
+        list.push(pkg);
+      }
+    }
+    return list;
+  }, [checkedIds, updatablePackagesById]);
+
+  const visibleUpdatablePackages = useMemo(
+    () => filteredPackages.filter(isPackageUpdatable),
+    [filteredPackages],
+  );
+
+  const visibleCheckedCount = useMemo(
+    () => visibleUpdatablePackages.filter((pkg) => checkedIds.has(pkg.id)).length,
+    [visibleUpdatablePackages, checkedIds],
+  );
+
+  const allVisibleSelected =
+    visibleUpdatablePackages.length > 0 &&
+    visibleCheckedCount === visibleUpdatablePackages.length;
+
+  const someVisibleSelected =
+    visibleCheckedCount > 0 && visibleCheckedCount < visibleUpdatablePackages.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const isAnyUpdating = (updatingPackageIds?.size ?? 0) > 0;
+
+  const toggleSelectAllVisible = () => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const pkg of visibleUpdatablePackages) {
+          next.delete(pkg.id);
+        }
+      } else {
+        for (const pkg of visibleUpdatablePackages) {
+          next.add(pkg.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectOne = (pkgId: string) => {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(pkgId)) {
+        next.delete(pkgId);
+      } else {
+        next.add(pkgId);
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateSelected = () => {
+    if (!onUpdatePackages || selectedPackages.length === 0 || !canUpdatePackages || isAnyUpdating) {
+      return;
+    }
+    void onUpdatePackages(selectedPackages);
+  };
+
   const columns = useMemo(
     () => [
+      columnHelper.display({
+        id: 'select',
+        enableSorting: false,
+        header: () => (
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            checked={allVisibleSelected}
+            disabled={!canUpdatePackages || visibleUpdatablePackages.length === 0 || isAnyUpdating}
+            onChange={toggleSelectAllVisible}
+            aria-label="Select all upgradeable packages"
+            title={
+              !canUpdatePackages
+                ? 'Attach a local repository path to select packages for update'
+                : 'Select all visible upgradeable packages'
+            }
+            className="h-4 w-4 rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+          />
+        ),
+        cell: (info) => {
+          const pkg = info.row.original;
+          const updatable = isPackageUpdatable(pkg);
+          const checked = updatable && checkedIds.has(pkg.id);
+          return (
+            <input
+              type="checkbox"
+              checked={checked}
+              disabled={!canUpdatePackages || !updatable || isAnyUpdating}
+              onClick={(event) => event.stopPropagation()}
+              onChange={() => toggleSelectOne(pkg.id)}
+              aria-label={`Select ${pkg.name}`}
+              title={
+                !canUpdatePackages
+                  ? 'Attach a local repository path to update packages'
+                  : !updatable
+                    ? `${pkg.name} is already up to date`
+                    : `Select ${pkg.name} for update`
+              }
+              className="h-4 w-4 rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+            />
+          );
+        },
+      }),
       columnHelper.accessor('name', {
         id: 'name',
         header: 'Package Name',
@@ -305,8 +450,61 @@ export function DependencyTable({
         header: 'Direct',
         enableHiding: true,
       }),
+      columnHelper.display({
+        id: 'actions',
+        header: 'Actions',
+        enableSorting: false,
+        cell: (info) => {
+          const pkg = info.row.original;
+          const updatable = isPackageUpdatable(pkg);
+          if (!updatable) {
+            return (
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Up to date
+              </span>
+            );
+          }
+
+          const targetVersion = getPreferredTargetVersion(pkg);
+          const isRowUpdating = Boolean(updatingPackageIds?.has(pkg.id));
+
+          return (
+            <button
+              type="button"
+              disabled={!canUpdatePackages || isAnyUpdating}
+              onClick={(event) => {
+                event.stopPropagation();
+                void onUpdatePackages?.([pkg]);
+              }}
+              aria-label={`Update ${pkg.name} to ${targetVersion}`}
+              title={
+                !canUpdatePackages
+                  ? 'Attach a local repository path to apply package updates'
+                  : `Update ${pkg.name} to ${targetVersion}`
+              }
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 transition-colors hover:border-blue-300 hover:bg-blue-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
+            >
+              {isRowUpdating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {isRowUpdating ? 'Updating...' : 'Update'}
+            </button>
+          );
+        },
+      }),
     ],
-    [],
+    [
+      allVisibleSelected,
+      canUpdatePackages,
+      checkedIds,
+      isAnyUpdating,
+      onUpdatePackages,
+      updatingPackageIds,
+      visibleUpdatablePackages.length,
+    ],
   );
 
   const table = useReactTable({
@@ -317,6 +515,8 @@ export function DependencyTable({
       columnVisibility: {
         isDirect: false,
         usageMatches: showUsageColumn,
+        select: showUpdateControls,
+        actions: showUpdateControls,
       },
     },
     onSortingChange: setSorting,
@@ -487,6 +687,47 @@ export function DependencyTable({
             </button>
           )}
         </div>
+
+        {showUpdateControls && selectedPackages.length > 0 && (
+          <div
+            role="region"
+            aria-label="Bulk update actions"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/80 px-3.5 py-2.5 text-sm"
+          >
+            <div className="flex items-center gap-2 text-blue-950">
+              <span className="font-semibold tabular-nums">
+                {selectedPackages.length}{' '}
+                {selectedPackages.length === 1 ? 'package' : 'packages'} selected
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCheckedIds(new Set())}
+                disabled={isAnyUpdating}
+                className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Clear selection
+              </button>
+              <button
+                type="button"
+                onClick={handleUpdateSelected}
+                disabled={!canUpdatePackages || isAnyUpdating}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isAnyUpdating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {isAnyUpdating
+                  ? 'Updating...'
+                  : `Update Selected (${selectedPackages.length})`}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="overflow-x-auto">
@@ -585,7 +826,10 @@ export function DependencyTable({
                     aria-selected={isSelected}
                     onClick={() => onSelectPackage(pkg)}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
+                      if (
+                        event.target === event.currentTarget &&
+                        (event.key === 'Enter' || event.key === ' ')
+                      ) {
                         event.preventDefault();
                         onSelectPackage(pkg);
                       }

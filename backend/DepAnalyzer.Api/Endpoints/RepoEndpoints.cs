@@ -5,6 +5,8 @@ namespace DepAnalyzer.Api.Endpoints;
 
 public sealed record RepoDiscoverRequest(string? RepoPath);
 
+public sealed record RepoPickDirectoryRequest(string? InitialPath);
+
 public static class RepoEndpoints
 {
     public static IEndpointRouteBuilder MapRepoEndpoints(this IEndpointRouteBuilder app)
@@ -33,6 +35,32 @@ public static class RepoEndpoints
                     title: "Invalid repository path",
                     detail: ex.Message,
                     statusCode: StatusCodes.Status400BadRequest);
+            }
+        });
+
+        app.MapPost("/api/repo/pick-directory", async (
+            RepoPickDirectoryRequest? request,
+            [FromServices] IDirectoryPickerService pickerService,
+            CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var result = await pickerService.PickDirectoryAsync(request?.InitialPath, cancellationToken);
+                return Results.Ok(result);
+            }
+            catch (PlatformNotSupportedException ex)
+            {
+                return Results.Problem(
+                    title: "Directory picker unavailable",
+                    detail: ex.Message,
+                    statusCode: StatusCodes.Status501NotImplemented);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Problem(
+                    title: "Directory picker failed",
+                    detail: ex.Message,
+                    statusCode: StatusCodes.Status500InternalServerError);
             }
         });
 

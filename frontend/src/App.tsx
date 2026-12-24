@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, RotateCcw, ShieldCheck } from 'lucide-react';
-import { getAnalysis, subscribeAnalysisEvents } from './api/analyzerClient';
+import { AlertCircle, CheckCircle2, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import {
+  getAnalysis,
+  subscribeAnalysisEvents,
+  updateAnalysisPackages,
+} from './api/analyzerClient';
 import { DependencyTable } from './components/DependencyTable';
 import { ExportMenu } from './components/ExportMenu';
 import { PackageDetailDrawer } from './components/PackageDetailDrawer';
@@ -20,6 +24,12 @@ import type {
 import type { CveSeverityBucket } from './utils/risk';
 
 type ViewState = 'upload' | 'progress' | 'dashboard';
+
+interface UpdateFeedback {
+  kind: 'success' | 'warning' | 'error';
+  title: string;
+  details: string[];
+}
 
 function createInitialProgress(accepted: AnalysisJobAccepted): AnalysisProgressEvent {
   return {
@@ -48,6 +58,8 @@ export function App() {
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
+  const [updatingPackageIds, setUpdatingPackageIds] = useState<Set<string>>(() => new Set());
+  const [updateFeedback, setUpdateFeedback] = useState<UpdateFeedback | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
 
   const selectedPackage = useMemo(
@@ -67,6 +79,8 @@ export function App() {
     setDirectOnly(false);
     setHasCvesOnly(false);
     setSelectedPackageId(null);
+    setUpdatingPackageIds(new Set());
+    setUpdateFeedback(null);
   };
 
   useEffect(() => {
@@ -171,6 +185,74 @@ export function App() {
     setSelectedPackageId((prev) => (prev === pkg.id ? null : pkg.id));
   };
 
+  const handleUpdatePackages = async (targets: PackageAnalysisResult[]) => {
+    if (!analysisId || targets.length === 0) {
+      return;
+    }
+
+    setUpdatingPackageIds(new Set(targets.map((pkg) => pkg.id)));
+    setUpdateFeedback(null);
+
+    try {
+      const response = await updateAnalysisPackages(analysisId, {
+        packages: targets.map((pkg) => ({
+          packageId: pkg.id,
+          targetVersion: pkg.latestCompatibleVersion ?? pkg.latestVersion,
+        })),
+      });
+
+      setAnalysis(response.analysis);
+
+      const updated = response.results.filter((r) => r.status === 'updated');
+      const failed = response.results.filter((r) => r.status === 'failed');
+      const skipped = response.results.filter((r) => r.status === 'skipped');
+
+      if (failed.length === 0 && updated.length > 0) {
+        const files = Array.from(new Set(updated.flatMap((r) => r.modifiedFiles)));
+        setUpdateFeedback({
+          kind: 'success',
+          title: `Updated ${updated.length} ${updated.length === 1 ? 'package' : 'packages'}${files.length > 0 ? ` in ${files.join(', ')}` : ''}.`,
+          details: updated.map(
+            (r) => `${r.packageName}: ${r.previousVersion} → ${r.updatedVersion ?? ''}`,
+          ),
+        });
+      } else if (updated.length > 0 && failed.length > 0) {
+        setUpdateFeedback({
+          kind: 'warning',
+          title: `Updated ${updated.length} ${updated.length === 1 ? 'package' : 'packages'}, ${failed.length} failed.`,
+          details: [
+            ...updated.map(
+              (r) => `Updated ${r.packageName}: ${r.previousVersion} → ${r.updatedVersion ?? ''}`,
+            ),
+            ...failed.map((r) => `Failed ${r.packageName}: ${r.message}`),
+          ],
+        });
+      } else if (failed.length > 0) {
+        setUpdateFeedback({
+          kind: 'error',
+          title: `Could not update ${failed.length} ${failed.length === 1 ? 'package' : 'packages'}.`,
+          details: failed.map((r) => `${r.packageName}: ${r.message}`),
+        });
+      } else if (skipped.length > 0) {
+        setUpdateFeedback({
+          kind: 'warning',
+          title: 'Selected packages are already up to date.',
+          details: skipped.map((r) => r.message),
+        });
+      }
+    } catch (error) {
+      setUpdateFeedback({
+        kind: 'error',
+        title: 'Package update failed.',
+        details: [
+          error instanceof Error ? error.message : 'Unable to apply package updates.',
+        ],
+      });
+    } finally {
+      setUpdatingPackageIds(new Set());
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
@@ -185,7 +267,7 @@ export function App() {
             </div>
             <div className="flex items-center gap-2.5">
               <h1 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
-                PackageDependencyChecker
+                DepCheck
               </h1>
               {analysis && (
                 <span
@@ -265,6 +347,47 @@ export function App() {
 
             <WarningsBanner warnings={analysis.warnings} />
 
+            {updateFeedback && (
+              <div
+                role={updateFeedback.kind === 'error' ? 'alert' : 'status'}
+                className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+                  updateFeedback.kind === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : updateFeedback.kind === 'warning'
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-rose-200 bg-rose-50 text-rose-900'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {updateFeedback.kind === 'success' ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <div className="space-y-1">
+                    <p className="font-semibold">{updateFeedback.title}</p>
+                    {updateFeedback.details.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-xs">
+                        {updateFeedback.details.map((detail, idx) => (
+                          <li key={`${detail}-${idx}`} className="font-mono">
+                            {detail}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUpdateFeedback(null)}
+                  aria-label="Dismiss update status"
+                  className="rounded p-1 opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
             <SummaryCards
               summary={analysis.summary}
               packages={analysis.packages}
@@ -302,11 +425,17 @@ export function App() {
               onClearQuickWins={() => setQuickWinsOnly(false)}
               onClearAllFilters={handleClearAllFilters}
               onSelectPackage={handleSelectPackage}
+              canUpdatePackages={Boolean(analysis.repoPath)}
+              updatingPackageIds={updatingPackageIds}
+              onUpdatePackages={handleUpdatePackages}
             />
 
             <PackageDetailDrawer
               pkg={selectedPackage}
               onClose={() => setSelectedPackageId(null)}
+              canUpdate={Boolean(analysis.repoPath)}
+              isUpdating={Boolean(selectedPackage && updatingPackageIds.has(selectedPackage.id))}
+              onUpdatePackage={(pkg) => handleUpdatePackages([pkg])}
             />
           </div>
         )}

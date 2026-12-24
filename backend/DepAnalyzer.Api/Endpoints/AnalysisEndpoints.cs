@@ -3,6 +3,7 @@ using System.Text.Json;
 using DepAnalyzer.Api.Models;
 using DepAnalyzer.Api.Services.Jobs;
 using DepAnalyzer.Api.Services.Parsers;
+using DepAnalyzer.Api.Services.Updates;
 
 namespace DepAnalyzer.Api.Endpoints;
 
@@ -34,6 +35,8 @@ public static class AnalysisEndpoints
         app.MapGet("/api/analysis/{id}/events", HandleEventsAsync);
 
         app.MapGet("/api/analysis/{id}", HandleGetResult);
+
+        app.MapPost("/api/analysis/{id}/update", HandleUpdatePackagesAsync);
 
         return app;
     }
@@ -314,6 +317,55 @@ public static class AnalysisEndpoints
         }
 
         return Results.Accepted($"/api/analysis/{id}", snapshot.LatestEvent);
+    }
+
+    private static async Task<IResult> HandleUpdatePackagesAsync(
+        string id,
+        PackageUpdateRequest? request,
+        IAnalysisJobStore jobStore,
+        IPackageUpdaterService updaterService,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.Packages is null || request.Packages.Count == 0)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid update request",
+                detail: "Provide at least one package to update.");
+        }
+
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status != AnalysisStage.Completed || snapshot.Result is null)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Analysis not ready",
+                detail: "Packages can only be updated after analysis has completed.");
+        }
+
+        try
+        {
+            var updateResponse = await updaterService
+                .UpdatePackagesAsync(snapshot.Result, request, cancellationToken)
+                .ConfigureAwait(false);
+
+            jobStore.UpdateResult(id, updateResponse.Analysis);
+            return Results.Ok(updateResponse);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Package update failed",
+                detail: ex.Message);
+        }
     }
 
     private static bool TryCanonicalizeDirectory(

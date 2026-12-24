@@ -12,6 +12,7 @@ using DepAnalyzer.Api.Services.Registries;
 using DepAnalyzer.Api.Services.Reporting;
 using DepAnalyzer.Api.Services.RepoScanner;
 using DepAnalyzer.Api.Services.Scoring;
+using DepAnalyzer.Api.Services.Updates;
 
 const string CorsPolicyName = "FrontendCors";
 
@@ -43,8 +44,10 @@ builder.Services.AddSingleton<IRegistryClient, NuGetRegistryClient>();
 builder.Services.AddSingleton<IAdvisoryClient, OsvAdvisoryClient>();
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();
+builder.Services.AddSingleton<IPackageUpdaterService, PackageUpdaterService>();
 builder.Services.AddSingleton<IReportGenerator, ReportGenerator>();
 builder.Services.AddSingleton<IRepoDiscoveryService, RepoDiscoveryService>();
+builder.Services.AddSingleton<IDirectoryPickerService, NativeDirectoryPickerService>();
 builder.Services.AddSingleton<IUsageScanner, LocalUsageScanner>();
 builder.Services.AddSingleton<IAnalysisJobStore, AnalysisJobStore>();
 builder.Services.AddSingleton<AnalysisJobRunner>();

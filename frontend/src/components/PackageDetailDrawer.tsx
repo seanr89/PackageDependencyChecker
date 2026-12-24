@@ -2,11 +2,13 @@ import { useEffect, useId, useRef } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpCircle,
   ChevronRight,
   Code2,
   ExternalLink,
   GitBranch,
   Info,
+  Loader2,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -22,6 +24,9 @@ import {
 export interface PackageDetailDrawerProps {
   pkg: PackageAnalysisResult | null;
   onClose: () => void;
+  canUpdate?: boolean;
+  isUpdating?: boolean;
+  onUpdatePackage?: (pkg: PackageAnalysisResult) => void | Promise<void>;
 }
 
 const HTTP_URL_PATTERN = /^https?:\/\//i;
@@ -65,7 +70,13 @@ function getRegistryUrl(pkg: PackageAnalysisResult): string | null {
   );
 }
 
-export function PackageDetailDrawer({ pkg, onClose }: PackageDetailDrawerProps) {
+export function PackageDetailDrawer({
+  pkg,
+  onClose,
+  canUpdate = false,
+  isUpdating = false,
+  onUpdatePackage,
+}: PackageDetailDrawerProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -107,6 +118,8 @@ export function PackageDetailDrawer({ pkg, onClose }: PackageDetailDrawerProps) 
   const releaseNotesUrl = getSafeExternalUrl(pkg.releaseNotesUrl);
   const riskStyle = RISK_LEVEL_STYLES[pkg.riskLevel];
   const showSteppingStone = hasCompatibleSteppingStone(pkg);
+  const targetVersion = pkg.latestCompatibleVersion ?? pkg.latestVersion;
+  const isUpdatable = pkg.semVerJump !== 'None' && pkg.currentVersion !== targetVersion;
 
   return (
     <div
@@ -198,8 +211,28 @@ export function PackageDetailDrawer({ pkg, onClose }: PackageDetailDrawerProps) 
                 </div>
               )}
 
-              {(registryUrl || repositoryUrl || releaseNotesUrl) && (
+              {(registryUrl || repositoryUrl || releaseNotesUrl || (onUpdatePackage && isUpdatable)) && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {onUpdatePackage && isUpdatable && (
+                    <button
+                      type="button"
+                      disabled={!canUpdate || isUpdating}
+                      onClick={() => void onUpdatePackage(pkg)}
+                      title={
+                        !canUpdate
+                          ? 'Attach a local repository path to apply package updates'
+                          : `Update ${pkg.name} to ${targetVersion}`
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+                    >
+                      {isUpdating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {isUpdating ? 'Updating...' : `Update to ${targetVersion}`}
+                    </button>
+                  )}
                   {registryUrl && (
                     <a
                       href={registryUrl}

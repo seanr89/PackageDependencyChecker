@@ -21,6 +21,21 @@ A **local-first, zero-database web application** for analyzing `npm` and `NuGet`
 - **Node.js 20+** (with `npm`)
 - **Optional `GITHUB_TOKEN` environment variable:** Increases GitHub API rate limits (from 60 to 5,000 req/hr) and unlocks capped transitive `Major`-jump changelog lookups (default cap: `25`). Without it, direct `Minor`/`Major` releases are still analyzed and skipped transitive lookups emit a `GITHUB_TRANSITIVE_SKIPPED` warning.
 
+## Quick Start with Make
+
+A root `Makefile` wraps building, packaging, running, and stopping the services locally:
+
+```bash
+make help          # List all available targets
+make build         # Build backend (.NET) and frontend (Vite)
+make package       # Publish self-contained backend + SPA bundle to dist/
+make run           # Start backend API (5080) and frontend dev server (5173) together
+make run-packaged  # Start the packaged single-process app on http://127.0.0.1:5080
+make status        # Check running service status and PIDs
+make logs          # View recent logs from .run/
+make stop          # Stop all locally running services
+```
+
 ## Running in Development Mode
 
 Run the API and Vite dev server in separate terminals:

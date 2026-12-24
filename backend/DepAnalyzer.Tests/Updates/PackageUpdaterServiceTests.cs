@@ -1,0 +1,281 @@
+using System.Text.Json;
+using System.Xml.Linq;
+using DepAnalyzer.Api.Models;
+using DepAnalyzer.Api.Services.Scoring;
+using DepAnalyzer.Api.Services.Updates;
+
+namespace DepAnalyzer.Tests.Updates;
+
+public sealed class PackageUpdaterServiceTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly PackageUpdaterService _updater;
+
+    public PackageUpdaterServiceTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"depcheck-update-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _updater = new PackageUpdaterService(new RiskScoringEngine());
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+        {
+            Directory.Delete(_tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UpdatePackagesAsync_Npm_UpdatesDirectAndTransitivePackagesAndRecomputesSummary()
+    {
+        var packageJsonPath = Path.Combine(_tempDir, "package.json");
+        await File.WriteAllTextAsync(packageJsonPath, """
+            {
+              "name": "sample-web",
+              "dependencies": {
+                "lodash": "^4.17.20"
+              },
+              "devDependencies": {
+                "vitest": "~2.0.0"
+              }
+            }
+            """);
+
+        var analysis = new AnalysisResponse(
+            AnalysisId: "npm-1",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "sample-web",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(
+                TotalPackages: 3,
+                UpgradeablePackages: 3,
+                RiskCounts: new Dictionary<RiskLevel, int>
+                {
+                    [RiskLevel.Critical] = 0,
+                    [RiskLevel.High] = 1,
+                    [RiskLevel.Medium] = 1,
+                    [RiskLevel.Low] = 1
+                },
+                TotalCvesFixedByUpgrades: 1),
+            Packages:
+            [
+                new PackageAnalysisResult(
+                    Id: "npm:lodash@4.17.20",
+                    Name: "lodash",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "4.17.20",
+                    LatestVersion: "4.17.21",
+                    LatestCompatibleVersion: "4.17.21",
+                    SemVerJump: SemVerJump.Patch,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["sample-web", "lodash"],
+                    RiskLevel: RiskLevel.Low,
+                    RiskScore: 15,
+                    RiskFactors: ["Patch jump"],
+                    SecurityAdvisories: [new SecurityAdvisory("GHSA-1", AdvisorySeverity.High, "CVE", "4.17.21")],
+                    BreakingChanges: [],
+                    UsageLocations: []),
+                new PackageAnalysisResult(
+                    Id: "npm:vitest@2.0.0",
+                    Name: "vitest",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "2.0.0",
+                    LatestVersion: "2.1.8",
+                    LatestCompatibleVersion: "2.1.8",
+                    SemVerJump: SemVerJump.Minor,
+                    IsDirect: true,
+                    Scope: DependencyScope.Dev,
+                    DependencyChain: ["sample-web", "vitest"],
+                    RiskLevel: RiskLevel.Medium,
+                    RiskScore: 30,
+                    RiskFactors: ["Minor jump"],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: []),
+                new PackageAnalysisResult(
+                    Id: "npm:minimatch@3.0.4",
+                    Name: "minimatch",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "3.0.4",
+                    LatestVersion: "3.1.2",
+                    LatestCompatibleVersion: "3.1.2",
+                    SemVerJump: SemVerJump.Minor,
+                    IsDirect: false,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["sample-web", "lodash", "minimatch"],
+                    RiskLevel: RiskLevel.High,
+                    RiskScore: 55,
+                    RiskFactors: ["Transitive"],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: [])
+            ],
+            Warnings: [],
+            RepoPath: _tempDir,
+            PrimaryManifestFile: "package-lock.json");
+
+        var response = await _updater.UpdatePackagesAsync(
+            analysis,
+            new PackageUpdateRequest(
+            [
+                new PackageUpdateTargetRequest("npm:lodash@4.17.20"),
+                new PackageUpdateTargetRequest("npm:vitest@2.0.0"),
+                new PackageUpdateTargetRequest("npm:minimatch@3.0.4")
+            ]));
+
+        Assert.All(response.Results, r => Assert.Equal(PackageUpdateStatus.Updated, r.Status));
+
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(packageJsonPath));
+        Assert.Equal("^4.17.21", doc.RootElement.GetProperty("dependencies").GetProperty("lodash").GetString());
+        Assert.Equal("~2.1.8", doc.RootElement.GetProperty("devDependencies").GetProperty("vitest").GetString());
+        Assert.Equal("3.1.2", doc.RootElement.GetProperty("overrides").GetProperty("minimatch").GetString());
+
+        Assert.Equal(0, response.Analysis.Summary.UpgradeablePackages);
+        Assert.Equal(0, response.Analysis.Summary.TotalCvesFixedByUpgrades);
+        Assert.All(response.Analysis.Packages, p =>
+        {
+            Assert.Equal(SemVerJump.None, p.SemVerJump);
+            Assert.Equal(0, p.RiskScore);
+            Assert.Equal(RiskLevel.Low, p.RiskLevel);
+        });
+    }
+
+    [Fact]
+    public async Task UpdatePackagesAsync_NuGet_UpdatesCsprojAndCentralPackageManagementProps()
+    {
+        var apiDir = Path.Combine(_tempDir, "src", "Api");
+        Directory.CreateDirectory(apiDir);
+
+        var propsPath = Path.Combine(_tempDir, "Directory.Packages.props");
+        await File.WriteAllTextAsync(propsPath, """
+            <Project>
+              <ItemGroup>
+                <PackageVersion Include="Serilog" Version="3.1.0" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var csprojPath = Path.Combine(apiDir, "Api.csproj");
+        await File.WriteAllTextAsync(csprojPath, """
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <ItemGroup>
+                <PackageReference Include="Newtonsoft.Json" Version="12.0.3" />
+                <PackageReference Include="Serilog" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var analysis = new AnalysisResponse(
+            AnalysisId: "nuget-1",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.NuGet,
+            ProjectName: "Api",
+            TargetRuntime: "net8.0",
+            Summary: new AnalysisSummary(
+                TotalPackages: 2,
+                UpgradeablePackages: 2,
+                RiskCounts: new Dictionary<RiskLevel, int>
+                {
+                    [RiskLevel.Critical] = 0,
+                    [RiskLevel.High] = 1,
+                    [RiskLevel.Medium] = 1,
+                    [RiskLevel.Low] = 0
+                },
+                TotalCvesFixedByUpgrades: 0),
+            Packages:
+            [
+                new PackageAnalysisResult(
+                    Id: "nuget:newtonsoft.json@12.0.3",
+                    Name: "Newtonsoft.Json",
+                    Ecosystem: Ecosystem.NuGet,
+                    CurrentVersion: "12.0.3",
+                    LatestVersion: "13.0.3",
+                    LatestCompatibleVersion: "13.0.3",
+                    SemVerJump: SemVerJump.Major,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["Api", "Newtonsoft.Json"],
+                    RiskLevel: RiskLevel.High,
+                    RiskScore: 60,
+                    RiskFactors: ["Major jump"],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: []),
+                new PackageAnalysisResult(
+                    Id: "nuget:serilog@3.1.0",
+                    Name: "Serilog",
+                    Ecosystem: Ecosystem.NuGet,
+                    CurrentVersion: "3.1.0",
+                    LatestVersion: "4.0.0",
+                    LatestCompatibleVersion: "3.1.1",
+                    SemVerJump: SemVerJump.Major,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["Api", "Serilog"],
+                    RiskLevel: RiskLevel.Medium,
+                    RiskScore: 35,
+                    RiskFactors: ["Major jump"],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: [])
+            ],
+            Warnings: [],
+            RepoPath: _tempDir,
+            PrimaryManifestFile: "src/Api/Api.csproj");
+
+        var response = await _updater.UpdatePackagesAsync(
+            analysis,
+            new PackageUpdateRequest(
+            [
+                new PackageUpdateTargetRequest("nuget:newtonsoft.json@12.0.3"),
+                new PackageUpdateTargetRequest("nuget:serilog@3.1.0")
+            ]));
+
+        Assert.Equal(2, response.Results.Count);
+        Assert.All(response.Results, r => Assert.Equal(PackageUpdateStatus.Updated, r.Status));
+
+        var updatedCsproj = XDocument.Parse(await File.ReadAllTextAsync(csprojPath));
+        var newtonsoftVersion = updatedCsproj.Descendants("PackageReference")
+            .Single(e => e.Attribute("Include")?.Value == "Newtonsoft.Json")
+            .Attribute("Version")?.Value;
+        Assert.Equal("13.0.3", newtonsoftVersion);
+
+        var updatedProps = XDocument.Parse(await File.ReadAllTextAsync(propsPath));
+        var serilogVersion = updatedProps.Descendants("PackageVersion")
+            .Single(e => e.Attribute("Include")?.Value == "Serilog")
+            .Attribute("Version")?.Value;
+        // Defaults to LatestCompatibleVersion (3.1.1) when targetVersion is not explicitly overridden
+        Assert.Equal("3.1.1", serilogVersion);
+
+        var updatedNewtonsoft = response.Analysis.Packages.Single(p => p.Name == "Newtonsoft.Json");
+        Assert.Equal("13.0.3", updatedNewtonsoft.CurrentVersion);
+        Assert.Equal(SemVerJump.None, updatedNewtonsoft.SemVerJump);
+
+        var updatedSerilog = response.Analysis.Packages.Single(p => p.Name == "Serilog");
+        Assert.Equal("3.1.1", updatedSerilog.CurrentVersion);
+        Assert.Equal(SemVerJump.Major, updatedSerilog.SemVerJump);
+    }
+
+    [Fact]
+    public async Task UpdatePackagesAsync_ThrowsWhenRepoPathIsMissing()
+    {
+        var analysis = new AnalysisResponse(
+            AnalysisId: "no-repo",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "demo",
+            TargetRuntime: null,
+            Summary: new AnalysisSummary(0, 0, new Dictionary<RiskLevel, int>(), 0),
+            Packages: [],
+            Warnings: [],
+            RepoPath: null);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _updater.UpdatePackagesAsync(
+                analysis,
+                new PackageUpdateRequest([new PackageUpdateTargetRequest("npm:lodash@4.17.20")])));
+    }
+}

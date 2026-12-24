@@ -19,6 +19,8 @@ public interface IAnalysisJobStore
 
     void Complete(string analysisId, AnalysisResponse response);
 
+    void UpdateResult(string analysisId, AnalysisResponse response);
+
     void Fail(string analysisId, string errorMessage);
 
     IAsyncEnumerable<AnalysisProgressEvent>? Subscribe(

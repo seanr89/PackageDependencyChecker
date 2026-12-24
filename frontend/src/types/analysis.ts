@@ -66,6 +66,11 @@ export interface RepoDiscoveryResponse {
   warnings: string[];
 }
 
+export interface DirectoryPickResponse {
+  cancelled: boolean;
+  repoPath: string | null;
+}
+
 export interface AnalysisResponse {
   analysisId: string;
   generatedAtUtc: string;
@@ -75,6 +80,8 @@ export interface AnalysisResponse {
   summary: AnalysisSummary;
   packages: PackageAnalysisResult[];
   warnings: AnalysisWarning[];
+  repoPath?: string;
+  primaryManifestFile?: string;
 }
 
 export interface AnalysisSummary {
@@ -131,4 +138,30 @@ export interface ReportExportRequest {
   analysisId: string;
   format: 'markdown' | 'html' | 'json';
   minRiskLevel?: RiskLevel;
+}
+
+export type PackageUpdateStatus = 'updated' | 'skipped' | 'failed';
+
+export interface PackageUpdateTargetRequest {
+  packageId: string;
+  targetVersion?: string;
+}
+
+export interface PackageUpdateRequest {
+  packages: PackageUpdateTargetRequest[];
+}
+
+export interface PackageUpdateItemResult {
+  packageId: string;
+  packageName: string;
+  status: PackageUpdateStatus;
+  previousVersion: string;
+  updatedVersion?: string | null;
+  modifiedFiles: string[];
+  message: string;
+}
+
+export interface PackageUpdateResponse {
+  results: PackageUpdateItemResult[];
+  analysis: AnalysisResponse;
 }
