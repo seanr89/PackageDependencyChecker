@@ -1,0 +1,134 @@
+export type Ecosystem = 'npm' | 'nuget';
+export type DependencyScope = 'runtime' | 'dev' | 'test';
+export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
+export type AdvisorySeverity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Unknown';
+export type SemVerJump = 'None' | 'Patch' | 'Minor' | 'Major' | 'Prerelease';
+
+export type AnalysisStage =
+  | 'queued'
+  | 'parsing'
+  | 'registries'
+  | 'advisories'
+  | 'changelogs'
+  | 'usage'
+  | 'scoring'
+  | 'completed'
+  | 'failed';
+
+export type WarningCode =
+  | 'LOCKFILE_MISSING'
+  | 'CPM_VERSION_UNRESOLVED'
+  | 'REGISTRY_LOOKUP_FAILED'
+  | 'OSV_LOOKUP_FAILED'
+  | 'GITHUB_RATE_LIMITED'
+  | 'GITHUB_TRANSITIVE_SKIPPED'
+  | 'USAGE_SCAN_SKIPPED'
+  | 'USAGE_SCAN_TRUNCATED'
+  | 'INVALID_MANIFEST_PART';
+
+export interface AnalysisWarning {
+  code: WarningCode;
+  stage: AnalysisStage;
+  message: string;
+  packageName?: string;
+}
+
+export interface AnalysisJobAccepted {
+  analysisId: string;
+  status: AnalysisStage;
+  eventsUrl: string;
+  resultUrl: string;
+}
+
+export interface AnalysisProgressEvent {
+  analysisId: string;
+  stage: AnalysisStage;
+  percent: number; // 0 - 100
+  completedItems: number;
+  totalItems: number;
+  message: string;
+  timestampUtc: string;
+  errorMessage?: string;
+}
+
+export interface DiscoveredManifest {
+  id: string;
+  ecosystem: Ecosystem;
+  displayName: string;
+  primaryFile: string;        // relative to repoPath
+  supportingFiles: string[];  // e.g., package.json, Directory.Packages.props, packages.lock.json
+  hasLockfile: boolean;
+}
+
+export interface RepoDiscoveryResponse {
+  repoPath: string;
+  manifests: DiscoveredManifest[];
+  warnings: string[];
+}
+
+export interface AnalysisResponse {
+  analysisId: string;
+  generatedAtUtc: string;
+  ecosystem: Ecosystem;
+  projectName: string;
+  targetRuntime?: string; // e.g., "net8.0" (lowest TFM) or "node >=20"
+  summary: AnalysisSummary;
+  packages: PackageAnalysisResult[];
+  warnings: AnalysisWarning[];
+}
+
+export interface AnalysisSummary {
+  totalPackages: number;
+  upgradeablePackages: number;
+  riskCounts: Record<RiskLevel, number>;
+  totalCvesFixedByUpgrades: number; // Deduplicated advisory IDs where current < fixedIn <= latest
+}
+
+export interface PackageAnalysisResult {
+  id: string; // Canonical key: "${ecosystem}:${name.toLowerCase()}@${currentVersion}"
+  name: string;
+  ecosystem: Ecosystem;
+  currentVersion: string;
+  latestVersion: string;
+  latestCompatibleVersion?: string; // Highest compatible version; equals latestVersion when targetRuntime unknown
+  semVerJump: SemVerJump;
+  isDirect: boolean;
+  scope: DependencyScope;
+  dependencyChain: string[]; // Shortest path when multiple chains exist for same name@version
+  riskLevel: RiskLevel;
+  riskScore: number; // 0 for SemVerJump.None; [5, 100] clamped for upgradeable packages
+  riskFactors: string[];
+  securityAdvisories: SecurityAdvisory[];
+  breakingChanges: BreakingChangeItem[];
+  usageLocations: UsageLocation[];
+  repositoryUrl?: string;
+  releaseNotesUrl?: string;
+}
+
+export interface SecurityAdvisory {
+  id: string;
+  severity: AdvisorySeverity;
+  summary: string;
+  fixedInVersion?: string;
+  referenceUrl?: string;
+}
+
+export interface BreakingChangeItem {
+  version: string;
+  title: string;
+  description: string;
+  matchedSymbols: string[];
+  sourceUrl?: string;
+}
+
+export interface UsageLocation {
+  filePath: string; // Relative to repoPath
+  lineNumber: number;
+  snippet: string;
+}
+
+export interface ReportExportRequest {
+  analysisId: string;
+  format: 'markdown' | 'html' | 'json';
+  minRiskLevel?: RiskLevel;
+}
