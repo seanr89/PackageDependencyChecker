@@ -1,0 +1,542 @@
+import { useEffect, useId, useRef } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronRight,
+  Code2,
+  ExternalLink,
+  GitBranch,
+  Info,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type { PackageAnalysisResult } from '../types/analysis';
+import {
+  ADVISORY_SEVERITY_STYLES,
+  hasCompatibleSteppingStone,
+  RISK_LEVEL_STYLES,
+  SEMVER_JUMP_STYLES,
+} from '../utils/risk';
+
+export interface PackageDetailDrawerProps {
+  pkg: PackageAnalysisResult | null;
+  onClose: () => void;
+}
+
+const HTTP_URL_PATTERN = /^https?:\/\//i;
+
+function getSafeExternalUrl(url?: string): string | null {
+  if (!url) {
+    return null;
+  }
+
+  const trimmed = url.trim();
+  if (!HTTP_URL_PATTERN.test(trimmed)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function getRegistryUrl(pkg: PackageAnalysisResult): string | null {
+  if (pkg.ecosystem === 'npm') {
+    const encodedName = pkg.name
+      .split('/')
+      .map((segment) =>
+        segment.startsWith('@')
+          ? `@${encodeURIComponent(segment.slice(1))}`
+          : encodeURIComponent(segment),
+      )
+      .join('/');
+    return getSafeExternalUrl(`https://www.npmjs.com/package/${encodedName}`);
+  }
+
+  return getSafeExternalUrl(
+    `https://www.nuget.org/packages/${encodeURIComponent(pkg.name)}`,
+  );
+}
+
+export function PackageDetailDrawer({ pkg, onClose }: PackageDetailDrawerProps) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!pkg) {
+      return;
+    }
+
+    const previousFocusedElement =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    panelRef.current?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseRef.current();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      previousFocusedElement?.focus?.();
+    };
+  }, [pkg?.id]);
+
+  if (!pkg) {
+    return null;
+  }
+
+  const registryUrl = getRegistryUrl(pkg);
+  const repositoryUrl = getSafeExternalUrl(pkg.repositoryUrl);
+  const releaseNotesUrl = getSafeExternalUrl(pkg.releaseNotesUrl);
+  const riskStyle = RISK_LEVEL_STYLES[pkg.riskLevel];
+  const showSteppingStone = hasCompatibleSteppingStone(pkg);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+    >
+      {/* Backdrop */}
+      <div
+        data-testid="drawer-backdrop"
+        className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px] transition-opacity"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
+      {/* Slide-over panel */}
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="relative z-10 flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl outline-none"
+      >
+        {/* Header */}
+        <header className="border-b border-slate-200 bg-slate-50/80 px-6 py-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                    pkg.ecosystem === 'npm'
+                      ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                      : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                  }`}
+                >
+                  {pkg.ecosystem === 'npm' ? 'npm' : 'NuGet'}
+                </span>
+                <span
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                    pkg.isDirect
+                      ? 'bg-blue-50 text-blue-700 ring-blue-600/20'
+                      : 'bg-slate-100 text-slate-600 ring-slate-500/20'
+                  }`}
+                >
+                  {pkg.isDirect ? 'Direct' : 'Transitive'}
+                </span>
+                <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium capitalize text-slate-700 ring-1 ring-inset ring-slate-500/20">
+                  {pkg.scope}
+                </span>
+              </div>
+
+              <h2
+                id={titleId}
+                className="break-words font-mono text-xl font-bold tracking-tight text-slate-900"
+              >
+                {pkg.name}
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="inline-flex items-center gap-1.5 font-mono text-slate-700">
+                  <span className="rounded bg-white px-1.5 py-0.5 text-xs ring-1 ring-inset ring-slate-200">
+                    {pkg.currentVersion}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  <span className="rounded bg-white px-1.5 py-0.5 text-xs font-semibold text-slate-900 ring-1 ring-inset ring-slate-300">
+                    {pkg.latestVersion}
+                  </span>
+                </span>
+                <span
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${SEMVER_JUMP_STYLES[pkg.semVerJump]}`}
+                >
+                  {pkg.semVerJump === 'None' ? 'Up to date' : `${pkg.semVerJump} jump`}
+                </span>
+              </div>
+
+              {showSteppingStone && (
+                <div
+                  role="note"
+                  className="mt-2 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900"
+                >
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600" aria-hidden="true" />
+                  <span>
+                    Compatible stepping-stone:{' '}
+                    <span className="font-mono font-semibold">
+                      {pkg.latestCompatibleVersion}
+                    </span>{' '}
+                    supports your current target runtime (latest is{' '}
+                    <span className="font-mono">{pkg.latestVersion}</span>).
+                  </span>
+                </div>
+              )}
+
+              {(registryUrl || repositoryUrl || releaseNotesUrl) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {registryUrl && (
+                    <a
+                      href={registryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      {pkg.ecosystem === 'npm' ? 'npm Registry' : 'NuGet Gallery'}
+                      <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                    </a>
+                  )}
+                  {repositoryUrl && (
+                    <a
+                      href={repositoryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      Repository
+                      <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                    </a>
+                  )}
+                  {releaseNotesUrl && (
+                    <a
+                      href={releaseNotesUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      Release Notes
+                      <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close package details"
+              className="rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable body */}
+        <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+          {/* Why this score? */}
+          <section aria-labelledby={`${titleId}-score`}>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3
+                id={`${titleId}-score`}
+                className="text-sm font-semibold text-slate-900"
+              >
+                Why this score?
+              </h3>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${riskStyle.badge}`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${riskStyle.dot}`}
+                    aria-hidden="true"
+                  />
+                  {pkg.riskLevel}
+                </span>
+                <span className="font-mono text-sm font-bold tabular-nums text-slate-900">
+                  {pkg.riskScore}
+                  <span className="text-xs font-normal text-slate-500">/100</span>
+                </span>
+              </div>
+            </div>
+
+            {pkg.riskFactors.length > 0 ? (
+              <ul className="list-disc space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/60 py-3 pl-8 pr-4 text-sm text-slate-700">
+                {pkg.riskFactors.map((factor, index) => (
+                  <li key={`${factor}-${index}`}>{factor}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                No specific risk factors recorded for this package.
+              </p>
+            )}
+          </section>
+
+          {/* Breaking Changes */}
+          <section aria-labelledby={`${titleId}-breaking`}>
+            <div className="mb-3 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden="true" />
+              <h3
+                id={`${titleId}-breaking`}
+                className="text-sm font-semibold text-slate-900"
+              >
+                Breaking Changes
+              </h3>
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+                {pkg.breakingChanges.length}
+              </span>
+            </div>
+
+            {pkg.breakingChanges.length > 0 ? (
+              <div className="space-y-2.5">
+                {pkg.breakingChanges.map((item, index) => {
+                  const safeSourceUrl = getSafeExternalUrl(item.sourceUrl);
+                  return (
+                    <details
+                      key={`${item.version}-${item.title}-${index}`}
+                      open={index === 0}
+                      className="group rounded-xl border border-amber-200 bg-amber-50/40"
+                    >
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <ChevronRight
+                            className="h-4 w-4 shrink-0 text-amber-700 transition-transform group-open:rotate-90"
+                            aria-hidden="true"
+                          />
+                          <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-amber-900 ring-1 ring-inset ring-amber-600/20">
+                            {item.version}
+                          </span>
+                          <span className="truncate">{item.title}</span>
+                        </div>
+                      </summary>
+
+                      <div className="space-y-3 border-t border-amber-200/80 bg-white px-4 py-3 text-sm text-slate-700">
+                        <p className="whitespace-pre-wrap leading-relaxed">
+                          {item.description}
+                        </p>
+
+                        {item.matchedSymbols.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-xs font-medium text-slate-500">
+                              Matched symbols
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {item.matchedSymbols.map((symbol) => (
+                                <span
+                                  key={symbol}
+                                  className="inline-flex items-center rounded-md bg-amber-100 px-2 py-0.5 font-mono text-xs font-semibold text-amber-900 ring-1 ring-inset ring-amber-600/25"
+                                >
+                                  {symbol}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {safeSourceUrl && (
+                          <a
+                            href={safeSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          >
+                            View release source
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    </details>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                No breaking changes detected between the current and latest versions.
+              </p>
+            )}
+          </section>
+
+          {/* Security Advisories */}
+          <section aria-labelledby={`${titleId}-advisories`}>
+            <div className="mb-3 flex items-center gap-2">
+              {pkg.securityAdvisories.length > 0 ? (
+                <ShieldAlert className="h-4 w-4 text-red-600" aria-hidden="true" />
+              ) : (
+                <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              )}
+              <h3
+                id={`${titleId}-advisories`}
+                className="text-sm font-semibold text-slate-900"
+              >
+                Security Advisories
+              </h3>
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+                {pkg.securityAdvisories.length}
+              </span>
+            </div>
+
+            {pkg.securityAdvisories.length > 0 ? (
+              <ul className="space-y-2.5">
+                {pkg.securityAdvisories.map((advisory) => {
+                  const severityStyle = ADVISORY_SEVERITY_STYLES[advisory.severity];
+                  const safeRefUrl = getSafeExternalUrl(advisory.referenceUrl);
+
+                  return (
+                    <li
+                      key={advisory.id}
+                      className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${severityStyle.badge}`}
+                          >
+                            {advisory.severity}
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-slate-900">
+                            {advisory.id}
+                          </span>
+                        </div>
+
+                        {advisory.fixedInVersion && (
+                          <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-inset ring-emerald-600/20">
+                            Fixed in{' '}
+                            <span className="font-mono font-semibold">
+                              {advisory.fixedInVersion}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-sm leading-relaxed text-slate-700">
+                        {advisory.summary}
+                      </p>
+
+                      {safeRefUrl && (
+                        <a
+                          href={safeRefUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                        >
+                          Advisory reference
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                No known security advisories affect this version.
+              </p>
+            )}
+          </section>
+
+          {/* Codebase Usage */}
+          <section aria-labelledby={`${titleId}-usage`}>
+            <div className="mb-3 flex items-center gap-2">
+              <Code2 className="h-4 w-4 text-slate-600" aria-hidden="true" />
+              <h3
+                id={`${titleId}-usage`}
+                className="text-sm font-semibold text-slate-900"
+              >
+                Codebase Usage
+              </h3>
+              <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+                {pkg.usageLocations.length}
+              </span>
+            </div>
+
+            {pkg.usageLocations.length > 0 ? (
+              <ul className="space-y-2.5">
+                {pkg.usageLocations.map((location, index) => (
+                  <li
+                    key={`${location.filePath}:${location.lineNumber}-${index}`}
+                    className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+                  >
+                    <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700">
+                      {location.filePath}:{location.lineNumber}
+                    </div>
+                    <pre className="overflow-x-auto bg-slate-950 px-3 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
+                      <code>{location.snippet}</code>
+                    </pre>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                No codebase usage locations captured. Provide a local repository path when scanning direct Major or breaking upgrades to inspect references.
+              </p>
+            )}
+          </section>
+
+          {/* Dependency Path */}
+          <section aria-labelledby={`${titleId}-chain`}>
+            <div className="mb-3 flex items-center gap-2">
+              <GitBranch className="h-4 w-4 text-slate-600" aria-hidden="true" />
+              <h3
+                id={`${titleId}-chain`}
+                className="text-sm font-semibold text-slate-900"
+              >
+                Dependency Path
+              </h3>
+            </div>
+
+            {pkg.dependencyChain.length > 0 ? (
+              <nav
+                aria-label="Dependency path"
+                className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3"
+              >
+                {pkg.dependencyChain.map((node, index) => (
+                  <span
+                    key={`${node}-${index}`}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    {index > 0 && (
+                      <ChevronRight
+                        className="h-3.5 w-3.5 text-slate-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      className={`rounded-md px-2 py-0.5 font-mono text-xs ring-1 ring-inset ${
+                        index === pkg.dependencyChain.length - 1
+                          ? 'bg-blue-50 font-semibold text-blue-800 ring-blue-600/20'
+                          : 'bg-white text-slate-700 ring-slate-200'
+                      }`}
+                    >
+                      {node}
+                    </span>
+                  </span>
+                ))}
+              </nav>
+            ) : (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                No dependency chain path recorded for this package.
+              </p>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
