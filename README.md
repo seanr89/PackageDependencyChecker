@@ -98,7 +98,25 @@ npm run build
 - **Safe exports:** Standalone HTML reports HTML-encode all untrusted external content (advisory summaries, release notes, and code snippets).
 - **Credential handling:** `GITHUB_TOKEN` is read from the environment only and is never logged or returned in API responses or reports.
 
-## Architecture & Docs
+## Versioning & Changelog
+
+Changes are tracked in [CHANGELOG.md](CHANGELOG.md). Merges and pushes to `main` automatically create the next semantic version tag and GitHub Release via [`.github/workflows/semver-tag.yml`](.github/workflows/semver-tag.yml) using [`scripts/next-version.sh`](scripts/next-version.sh):
+
+| Commit message directive | Bump | Example from `v0.1.0` |
+| --- | --- | --- |
+| *(none — default)* | `minor` | `v0.2.0` |
+| `#major` | `major` | `v1.0.0` |
+| `#minor` | `minor` | `v0.2.0` |
+| `#patch` | `patch` | `v0.1.1` |
+
+Directives are case-insensitive and can appear anywhere in the commit message (e.g., `fix: handle empty lockfile #patch`). If multiple directives appear, precedence is `#major` > `#minor` > `#patch`. See [`.github/README.md`](.github/README.md) for workflow details.
+
+## Architecture, Docs & Agent Guidance
+
+- [Agent & Contributor Guide (`AGENTS.md`)](AGENTS.md)
+- [Tagger Bot & Workflows (`.github/README.md`)](.github/README.md)
+- [System Architecture](docs/architecture.md)
+- [Implementation Plan](docs/implementation-plan.md)
 
 - [System Architecture](docs/architecture.md)
 - [Implementation Plan](docs/implementation-plan.md)

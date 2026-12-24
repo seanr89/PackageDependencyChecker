@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to **PackageDependencyChecker (DepCheck)** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Releases are automatically tagged on merges to `main` via [`.github/workflows/semver-tag.yml`](.github/workflows/semver-tag.yml):
+- **Default:** `minor` bump (`vX.(Y+1).0`)
+- **`#major`:** `major` bump (`v(X+1).0.0`)
+- **`#minor`:** `minor` bump (`vX.(Y+1).0`)
+- **`#patch`:** `patch` bump (`vX.Y.(Z+1)`)
+
+## [Unreleased]
+
+### Added
+- Automated semantic versioning workflow (`.github/workflows/semver-tag.yml`) and version bump helper (`scripts/next-version.sh`) supporting `#major`, `#minor`, and `#patch` commit directives with `minor` as the default on merges to `main`.
+- Initial `CHANGELOG.md` following Keep a Changelog format.
+- Explainer and agentic maintenance docs: `AGENTS.md`, `.github/README.md`, and `.github/copilot-instructions.md`.
+
+## [0.1.0] - 2026-12-24
+
+Initial release of **PackageDependencyChecker (DepCheck)** — a local-first, zero-database web application for analyzing `npm` and `NuGet` dependencies.
+
+### Added
+- **Backend Architecture & API:**
+  - .NET 10 solution (`DepAnalyzer.Api`, `DepAnalyzer.Tests`), DTOs, configuration, and health endpoint (`#1`).
+  - Async analysis pipeline, background job runner, and Server-Sent Events (SSE) progress streaming (`#7`).
+  - Single-process static hosting serving the built frontend SPA directly from `DepAnalyzer.Api` (`#14`).
+- **Manifest Parsing:**
+  - `IManifestParser` and `NpmManifestParser` for `package-lock.json` (v2/v3) with `package.json`-only fallback (`#2`).
+  - `NuGetManifestParser` supporting `.csproj` (including multi-target TFMs), Central Package Management (`Directory.Packages.props`), and `packages.lock.json` (`#3`).
+- **Registry, Advisory & Changelog Analysis:**
+  - `NpmRegistryClient` and `NuGetRegistryClient` for querying public package registries (`#4`).
+  - `OsvAdvisoryClient` with batch vulnerability querying and advisory hydration (`#5`).
+  - `GitHubChangelogAnalyzer` with rate-limit budget handling and breaking-change extraction (`#6`).
+- **Local Repository Scanning & Risk Scoring:**
+  - Local repository manifest discovery and `LocalUsageScanner` with path guardrails and caps (`#9`).
+  - Deterministic `RiskScoringEngine` computing `0–100` upgrade risk scores and Quick Win flags (`#8`).
+- **Report Export:**
+  - `ReportGenerator` and `POST /api/reports/export` supporting Markdown (`.md`), standalone HTML (`.html`), and JSON (`.json`) exports (`#10`).
+- **Frontend UI:**
+  - React + TypeScript + Vite + Tailwind CSS app with API/SSE client, `UploadPanel`, and `ProgressStepper` (`#11`).
+  - `WarningsBanner`, `SummaryCards`, interactive 4×5 `RiskMatrix`, and searchable/sortable `DependencyTable` (`#12`).
+  - `PackageDetailDrawer` and `ExportMenu` (`#13`).
+  - DepCheck branding, native repository directory picker, and bulk/individual package update actions.
+- **Developer Experience & Docs:**
+  - Root `Makefile` for building, packaging, running, checking status, viewing logs, and stopping services.
+  - Design spec (`design.md`), architecture doc (`docs/architecture.md`), implementation plan (`docs/implementation-plan.md`), and `README.md`.
+
+[Unreleased]: https://github.com/seanr89/PackageDependencyChecker/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/seanr89/PackageDependencyChecker/releases/tag/v0.1.0
