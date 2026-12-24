@@ -7,6 +7,7 @@ using DepAnalyzer.Api.Services.Changelogs;
 using DepAnalyzer.Api.Services.Jobs;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
+using DepAnalyzer.Api.Services.RepoScanner;
 using DepAnalyzer.Api.Services.Scoring;
 
 const string CorsPolicyName = "FrontendCors";
@@ -39,6 +40,8 @@ builder.Services.AddSingleton<IRegistryClient, NuGetRegistryClient>();
 builder.Services.AddSingleton<IAdvisoryClient, OsvAdvisoryClient>();
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();
+builder.Services.AddSingleton<IRepoDiscoveryService, RepoDiscoveryService>();
+builder.Services.AddSingleton<IUsageScanner, LocalUsageScanner>();
 builder.Services.AddSingleton<IAnalysisJobStore, AnalysisJobStore>();
 builder.Services.AddSingleton<AnalysisJobRunner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AnalysisJobRunner>());
@@ -66,6 +69,7 @@ app.UseCors(CorsPolicyName);
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapAnalysisEndpoints();
+app.MapRepoEndpoints();
 
 app.Run();
 
