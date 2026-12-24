@@ -1,0 +1,347 @@
+using System.Text;
+using System.Text.Json;
+using DepAnalyzer.Api.Models;
+using DepAnalyzer.Api.Services.Jobs;
+using DepAnalyzer.Api.Services.Parsers;
+
+namespace DepAnalyzer.Api.Endpoints;
+
+public static class AnalysisEndpoints
+{
+    private static readonly JsonSerializerOptions SseJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DictionaryKeyPolicy = null
+    };
+
+    private static readonly HashSet<string> SupportedNpmFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "package-lock.json",
+        "package.json"
+    };
+
+    private static readonly HashSet<string> SupportedNuGetCompanionFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Directory.Packages.props",
+        "packages.lock.json"
+    };
+
+    public static IEndpointRouteBuilder MapAnalysisEndpoints(this IEndpointRouteBuilder app)
+    {
+        app.MapPost("/api/analyze/upload", HandleUploadAsync)
+            .DisableAntiforgery();
+
+        app.MapGet("/api/analysis/{id}/events", HandleEventsAsync);
+
+        app.MapGet("/api/analysis/{id}", HandleGetResult);
+
+        return app;
+    }
+
+    private static async Task<IResult> HandleUploadAsync(
+        HttpRequest request,
+        IAnalysisJobStore jobStore,
+        AnalysisJobRunner jobRunner,
+        CancellationToken cancellationToken)
+    {
+        if (!request.HasFormContentType)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid content type",
+                detail: "Expected a multipart/form-data request.");
+        }
+
+        IFormCollection form;
+        try
+        {
+            form = await request.ReadFormAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Malformed multipart form",
+                detail: $"Could not read uploaded form data: {ex.Message}");
+        }
+
+        var rawRepoPath = form.TryGetValue("repoPath", out var repoPathValues)
+            ? repoPathValues.ToString().Trim()
+            : null;
+        var rawManifestId = form.TryGetValue("manifestId", out var manifestIdValues)
+            ? manifestIdValues.ToString().Trim()
+            : null;
+
+        string? canonicalRepoPath = null;
+        if (!string.IsNullOrWhiteSpace(rawRepoPath))
+        {
+            if (!TryCanonicalizeDirectory(rawRepoPath, out canonicalRepoPath, out var pathError))
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Invalid repoPath",
+                    detail: pathError);
+            }
+        }
+
+        var manifestId = string.IsNullOrWhiteSpace(rawManifestId) ? null : rawManifestId;
+        var uploadedFiles = form.Files;
+
+        if (manifestId is not null)
+        {
+            if (canonicalRepoPath is null)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Missing repoPath",
+                    detail: "repoPath is required when manifestId is specified.");
+            }
+
+            if (uploadedFiles.Count > 0)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Ambiguous manifest input",
+                    detail: "Provide either uploaded manifest files or repoPath + manifestId, not both.");
+            }
+
+            return await EnqueueJobAsync(
+                jobStore,
+                jobRunner,
+                expectedEcosystem: null,
+                files: [],
+                repoPath: canonicalRepoPath,
+                manifestId: manifestId,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (uploadedFiles.Count == 0)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Missing manifest files",
+                detail: "Upload at least one supported manifest file or provide repoPath and manifestId.");
+        }
+
+        var npmFiles = new List<IFormFile>();
+        var nugetFiles = new List<IFormFile>();
+        var csprojCount = 0;
+
+        foreach (var file in uploadedFiles)
+        {
+            var safeFileName = Path.GetFileName(file.FileName ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(safeFileName))
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Invalid manifest file",
+                    detail: "Uploaded file is missing a valid file name.");
+            }
+
+            if (SupportedNpmFileNames.Contains(safeFileName))
+            {
+                npmFiles.Add(file);
+            }
+            else if (safeFileName.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            {
+                nugetFiles.Add(file);
+                csprojCount++;
+            }
+            else if (SupportedNuGetCompanionFileNames.Contains(safeFileName))
+            {
+                nugetFiles.Add(file);
+            }
+            else
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Unsupported manifest file",
+                    detail: $"File '{safeFileName}' is not a supported manifest. Upload package-lock.json/package.json (npm) or .csproj/Directory.Packages.props/packages.lock.json (NuGet).");
+            }
+        }
+
+        if (npmFiles.Count > 0 && nugetFiles.Count > 0)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Mixed ecosystems",
+                detail: "Mixed npm and NuGet manifests are not supported in a single analysis. Upload files for one ecosystem at a time.");
+        }
+
+        Ecosystem expectedEcosystem;
+        List<IFormFile> selectedFiles;
+
+        if (npmFiles.Count > 0)
+        {
+            expectedEcosystem = Ecosystem.Npm;
+            selectedFiles = npmFiles;
+        }
+        else
+        {
+            if (csprojCount == 0)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Missing .csproj file",
+                    detail: "NuGet analysis requires a .csproj file.");
+            }
+
+            if (csprojCount > 1)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Multiple .csproj files",
+                    detail: "Only a single .csproj file is supported per analysis.");
+            }
+
+            expectedEcosystem = Ecosystem.NuGet;
+            selectedFiles = nugetFiles;
+        }
+
+        var manifestInputs = new List<ManifestFileInput>(selectedFiles.Count);
+        foreach (var file in selectedFiles)
+        {
+            var safeFileName = Path.GetFileName(file.FileName.Trim());
+            using var stream = file.OpenReadStream();
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var content = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            manifestInputs.Add(new ManifestFileInput(safeFileName, content));
+        }
+
+        return await EnqueueJobAsync(
+            jobStore,
+            jobRunner,
+            expectedEcosystem,
+            manifestInputs,
+            canonicalRepoPath,
+            manifestId: null,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<IResult> EnqueueJobAsync(
+        IAnalysisJobStore jobStore,
+        AnalysisJobRunner jobRunner,
+        Ecosystem? expectedEcosystem,
+        IReadOnlyList<ManifestFileInput> files,
+        string? repoPath,
+        string? manifestId,
+        CancellationToken cancellationToken)
+    {
+        var analysisId = Guid.NewGuid().ToString("N");
+        var eventsUrl = $"/api/analysis/{analysisId}/events";
+        var resultUrl = $"/api/analysis/{analysisId}";
+
+        jobStore.CreateJob(analysisId);
+
+        var jobRequest = new AnalysisJobRequest(
+            AnalysisId: analysisId,
+            ExpectedEcosystem: expectedEcosystem,
+            Files: files,
+            RepoPath: repoPath,
+            ManifestId: manifestId);
+
+        await jobRunner.EnqueueAsync(jobRequest, cancellationToken).ConfigureAwait(false);
+
+        var accepted = new AnalysisJobAccepted(
+            AnalysisId: analysisId,
+            Status: AnalysisStage.Queued,
+            EventsUrl: eventsUrl,
+            ResultUrl: resultUrl);
+
+        return Results.Accepted(resultUrl, accepted);
+    }
+
+    private static async Task HandleEventsAsync(
+        string id,
+        HttpResponse response,
+        IAnalysisJobStore jobStore,
+        CancellationToken cancellationToken)
+    {
+        var eventStream = jobStore.Subscribe(id, cancellationToken);
+        if (eventStream is null)
+        {
+            var problem = Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+            await problem.ExecuteAsync(response.HttpContext).ConfigureAwait(false);
+            return;
+        }
+
+        response.Headers.ContentType = "text/event-stream; charset=utf-8";
+        response.Headers.CacheControl = "no-cache";
+        response.Headers.Connection = "keep-alive";
+        response.Headers["X-Accel-Buffering"] = "no";
+
+        try
+        {
+            await foreach (var progressEvent in eventStream.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                var json = JsonSerializer.Serialize(progressEvent, SseJsonOptions);
+                await response.WriteAsync($"event: progress\ndata: {json}\n\n", cancellationToken).ConfigureAwait(false);
+                await response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Client disconnected from the SSE stream.
+        }
+    }
+
+    private static IResult HandleGetResult(
+        string id,
+        IAnalysisJobStore jobStore)
+    {
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status == AnalysisStage.Completed && snapshot.Result is not null)
+        {
+            return Results.Ok(snapshot.Result);
+        }
+
+        if (snapshot.Status == AnalysisStage.Failed)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status500InternalServerError,
+                title: "Analysis failed",
+                detail: snapshot.ErrorMessage ?? "The analysis job failed unexpectedly.");
+        }
+
+        return Results.Accepted($"/api/analysis/{id}", snapshot.LatestEvent);
+    }
+
+    private static bool TryCanonicalizeDirectory(
+        string rawRepoPath,
+        out string? canonicalPath,
+        out string? error)
+    {
+        canonicalPath = null;
+        error = null;
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(rawRepoPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = $"Repository path is invalid: {ex.Message}";
+            return false;
+        }
+
+        if (!Directory.Exists(fullPath))
+        {
+            error = $"Repository directory does not exist: '{rawRepoPath}'.";
+            return false;
+        }
+
+        canonicalPath = fullPath;
+        return true;
+    }
+}

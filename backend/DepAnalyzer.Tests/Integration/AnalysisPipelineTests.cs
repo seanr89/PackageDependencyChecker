@@ -1,0 +1,762 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using DepAnalyzer.Api.Models;
+using DepAnalyzer.Api.Services.Advisories;
+using DepAnalyzer.Api.Services.Changelogs;
+using DepAnalyzer.Api.Services.Parsers;
+using DepAnalyzer.Api.Services.Registries;
+using DepAnalyzer.Api.Services.RepoScanner;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace DepAnalyzer.Tests.Integration;
+
+public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<Program>>
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DictionaryKeyPolicy = null
+    };
+
+    private const string SamplePackageJson = """
+        {
+          "name": "sample-web-app",
+          "version": "1.0.0",
+          "engines": {
+            "node": ">=20"
+          },
+          "dependencies": {
+            "lodash": "4.17.20"
+          },
+          "devDependencies": {
+            "chalk": "5.3.0"
+          }
+        }
+        """;
+
+    private const string SamplePackageLockJson = """
+        {
+          "name": "sample-web-app",
+          "version": "1.0.0",
+          "lockfileVersion": 3,
+          "requires": true,
+          "packages": {
+            "": {
+              "name": "sample-web-app",
+              "version": "1.0.0",
+              "engines": {
+                "node": ">=20"
+              },
+              "dependencies": {
+                "lodash": "4.17.20"
+              },
+              "devDependencies": {
+                "chalk": "5.3.0"
+              }
+            },
+            "node_modules/lodash": {
+              "version": "4.17.20"
+            },
+            "node_modules/chalk": {
+              "version": "5.3.0",
+              "dev": true
+            }
+          }
+        }
+        """;
+
+    private const string SampleCsproj = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net8.0</TargetFramework>
+          </PropertyGroup>
+          <ItemGroup>
+            <PackageReference Include="Newtonsoft.Json" Version="12.0.3" />
+          </ItemGroup>
+        </Project>
+        """;
+
+    private readonly WebApplicationFactory<Program> _baseFactory;
+
+    public AnalysisPipelineTests(WebApplicationFactory<Program> baseFactory)
+    {
+        _baseFactory = baseFactory;
+    }
+
+    [Fact]
+    public async Task Upload_StreamsOrderedSseStages_AndReturnsCompletedAnalysisResponse()
+    {
+        using var factory = CreateFactoryWithFakes(
+            registryClient: new FakeRegistryClient(
+                Ecosystem.Npm,
+                queries => new RegistryBatchResult(
+                    queries.ToDictionary(
+                        q => q.PackageKey,
+                        q => q.Name == "lodash"
+                            ? new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: "5.0.0",
+                                LatestCompatibleVersion: "5.0.0",
+                                IsRuntimeCompatible: true,
+                                RepositoryUrl: "https://github.com/lodash/lodash")
+                            : new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: q.CurrentVersion,
+                                LatestCompatibleVersion: q.CurrentVersion,
+                                IsRuntimeCompatible: true)),
+                    [])),
+            advisoryClient: new FakeAdvisoryClient(queries =>
+            {
+                var lodash = queries.First(q => q.Name == "lodash");
+                return new AdvisoryLookupResult(
+                    new Dictionary<string, IReadOnlyList<SecurityAdvisory>>
+                    {
+                        [lodash.PackageKey] =
+                        [
+                            new SecurityAdvisory(
+                                "GHSA-test-0001",
+                                AdvisorySeverity.High,
+                                "Prototype pollution",
+                                FixedInVersion: "4.17.21")
+                        ]
+                    },
+                    TotalCvesFixedByUpgrades: 1,
+                    Warnings: []);
+            }),
+            changelogAnalyzer: new FakeChangelogAnalyzer(queries =>
+            {
+                var lodash = queries.First(q => q.Name == "lodash");
+                return new ChangelogAnalysisResult(
+                    new Dictionary<string, PackageChangelogResult>
+                    {
+                        [lodash.PackageKey] = new PackageChangelogResult(
+                            lodash.PackageKey,
+                            [
+                                new BreakingChangeItem(
+                                    "5.0.0",
+                                    "Removed legacy helpers",
+                                    "Removed `_.template`.",
+                                    ["_.template"],
+                                    "https://github.com/lodash/lodash/releases/tag/5.0.0")
+                            ],
+                            "https://github.com/lodash/lodash/releases")
+                    },
+                    [
+                        new AnalysisWarning(
+                            WarningCode.GitHubTransitiveSkipped,
+                            AnalysisStage.Changelogs,
+                            "Transitive changelog lookups skipped.")
+                    ]);
+            }));
+
+        using var client = factory.CreateClient();
+        using var form = CreateMultipartForm(
+            ("package.json", SamplePackageJson),
+            ("package-lock.json", SamplePackageLockJson));
+
+        using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+
+        var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+        Assert.False(string.IsNullOrWhiteSpace(accepted.AnalysisId));
+        Assert.Equal(AnalysisStage.Queued, accepted.Status);
+        Assert.Equal($"/api/analysis/{accepted.AnalysisId}/events", accepted.EventsUrl);
+        Assert.Equal($"/api/analysis/{accepted.AnalysisId}", accepted.ResultUrl);
+
+        var events = await ReadSseEventsAsync(client, accepted.EventsUrl);
+        var distinctOrderedStages = CollapseConsecutiveStages(events.Select(e => e.Stage));
+        Assert.Equal(
+            [
+                AnalysisStage.Queued,
+                AnalysisStage.Parsing,
+                AnalysisStage.Registries,
+                AnalysisStage.Advisories,
+                AnalysisStage.Changelogs,
+                AnalysisStage.Scoring,
+                AnalysisStage.Completed
+            ],
+            distinctOrderedStages);
+
+        Assert.Equal(100, events[^1].Percent);
+
+        using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+        Assert.Equal(HttpStatusCode.OK, resultResponse.StatusCode);
+
+        var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+        Assert.Equal(accepted.AnalysisId, analysis.AnalysisId);
+        Assert.Equal(Ecosystem.Npm, analysis.Ecosystem);
+        Assert.Equal("sample-web-app", analysis.ProjectName);
+        Assert.Equal(">=20", analysis.TargetRuntime);
+
+        Assert.Equal(2, analysis.Summary.TotalPackages);
+        Assert.Equal(1, analysis.Summary.UpgradeablePackages);
+        Assert.Equal(1, analysis.Summary.TotalCvesFixedByUpgrades);
+        Assert.True(analysis.Summary.RiskCounts.ContainsKey(RiskLevel.Critical));
+        Assert.True(analysis.Summary.RiskCounts.ContainsKey(RiskLevel.High));
+        Assert.True(analysis.Summary.RiskCounts.ContainsKey(RiskLevel.Medium));
+        Assert.True(analysis.Summary.RiskCounts.ContainsKey(RiskLevel.Low));
+        Assert.Equal(2, analysis.Summary.RiskCounts.Values.Sum());
+
+        var lodashResult = Assert.Single(analysis.Packages, p => p.Name == "lodash");
+        Assert.Equal(SemVerJump.Major, lodashResult.SemVerJump);
+        Assert.Equal(RiskLevel.Critical, lodashResult.RiskLevel);
+        Assert.Equal(80, lodashResult.RiskScore); // Major(45) + DirectRuntime(15) + Breaking(20)
+        Assert.Single(lodashResult.SecurityAdvisories);
+        Assert.Single(lodashResult.BreakingChanges);
+        Assert.Equal("https://github.com/lodash/lodash/releases", lodashResult.ReleaseNotesUrl);
+
+        var chalkResult = Assert.Single(analysis.Packages, p => p.Name == "chalk");
+        Assert.Equal(SemVerJump.None, chalkResult.SemVerJump);
+        Assert.Equal(RiskLevel.Low, chalkResult.RiskLevel);
+        Assert.Equal(0, chalkResult.RiskScore);
+
+        Assert.Contains(analysis.Warnings, w => w.Code == WarningCode.GitHubTransitiveSkipped);
+    }
+
+    [Fact]
+    public async Task LateSseSubscriber_AfterCompletion_ReplaysFullHistoryAndClosesCleanly()
+    {
+        using var factory = CreateFactoryWithFakes(
+            registryClient: new FakeRegistryClient(
+                Ecosystem.Npm,
+                queries => new RegistryBatchResult(
+                    queries.ToDictionary(
+                        q => q.PackageKey,
+                        q => new RegistryLookupResult(
+                            q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                            q.CurrentVersion, q.CurrentVersion, IsRuntimeCompatible: true)),
+                    [])),
+            advisoryClient: new FakeAdvisoryClient(_ => new AdvisoryLookupResult(
+                new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(), 0, [])),
+            changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                new Dictionary<string, PackageChangelogResult>(), [])));
+
+        using var client = factory.CreateClient();
+        using var form = CreateMultipartForm(("package-lock.json", SamplePackageLockJson));
+
+        using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+        var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+        // Wait for completion BEFORE connecting to SSE.
+        await WaitForCompletionAsync(client, accepted.ResultUrl);
+
+        var replayed = await ReadSseEventsAsync(client, accepted.EventsUrl);
+        var stages = CollapseConsecutiveStages(replayed.Select(e => e.Stage));
+        Assert.Equal(
+            [
+                AnalysisStage.Queued,
+                AnalysisStage.Parsing,
+                AnalysisStage.Registries,
+                AnalysisStage.Advisories,
+                AnalysisStage.Changelogs,
+                AnalysisStage.Scoring,
+                AnalysisStage.Completed
+            ],
+            stages);
+    }
+
+    [Fact]
+    public async Task UnknownAnalysisId_Returns404OnResultAndEvents()
+    {
+        using var client = _baseFactory.CreateClient();
+
+        using var resultResponse = await client.GetAsync("/api/analysis/nonexistent-id-123");
+        Assert.Equal(HttpStatusCode.NotFound, resultResponse.StatusCode);
+        await AssertProblemDetailsAsync(resultResponse);
+
+        using var eventsResponse = await client.GetAsync("/api/analysis/nonexistent-id-123/events");
+        Assert.Equal(HttpStatusCode.NotFound, eventsResponse.StatusCode);
+        await AssertProblemDetailsAsync(eventsResponse);
+    }
+
+    [Fact]
+    public async Task InvalidUploads_Return400ProblemDetails()
+    {
+        using var client = _baseFactory.CreateClient();
+
+        // Non-multipart request
+        using (var jsonContent = new StringContent("{}", Encoding.UTF8, "application/json"))
+        using (var response = await client.PostAsync("/api/analyze/upload", jsonContent))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await AssertProblemDetailsAsync(response);
+        }
+
+        // Empty multipart form (no files, no manifestId)
+        using (var emptyForm = new MultipartFormDataContent())
+        {
+            emptyForm.Add(new StringContent(string.Empty), "repoPath");
+            using var response = await client.PostAsync("/api/analyze/upload", emptyForm);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await AssertProblemDetailsAsync(response);
+        }
+
+        // Unsupported file extension
+        using (var badExtForm = CreateMultipartForm(("notes.txt", "hello")))
+        using (var response = await client.PostAsync("/api/analyze/upload", badExtForm))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await AssertProblemDetailsAsync(response);
+        }
+
+        // Mixed npm and NuGet ecosystems
+        using (var mixedForm = CreateMultipartForm(
+                   ("package.json", SamplePackageJson),
+                   ("App.csproj", SampleCsproj)))
+        using (var response = await client.PostAsync("/api/analyze/upload", mixedForm))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await AssertProblemDetailsAsync(response);
+        }
+
+        // manifestId without repoPath
+        using (var missingRepoForm = new MultipartFormDataContent())
+        {
+            missingRepoForm.Add(new StringContent("manifest-1"), "manifestId");
+            using var response = await client.PostAsync("/api/analyze/upload", missingRepoForm);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await AssertProblemDetailsAsync(response);
+        }
+
+        // Non-existent repoPath
+        var missingPath = Path.Combine(Path.GetTempPath(), $"dep-analyzer-missing-{Guid.NewGuid():N}");
+        using (var missingPathForm = CreateMultipartForm(("package-lock.json", SamplePackageLockJson)))
+        {
+            missingPathForm.Add(new StringContent(missingPath), "repoPath");
+            using var response = await client.PostAsync("/api/analyze/upload", missingPathForm);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            await AssertProblemDetailsAsync(response);
+        }
+    }
+
+    [Fact]
+    public async Task ModeB_WithManifestIdAndUsageScanner_PopulatesUsageLocations()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("dep-analyzer-modeb-");
+        try
+        {
+            var fakeDiscovery = new FakeRepoDiscoveryService(
+                new LoadedRepoManifest(
+                    new DiscoveredManifest(
+                        Id: "nuget-app-1",
+                        Ecosystem: Ecosystem.NuGet,
+                        DisplayName: "SampleApp",
+                        PrimaryFile: "SampleApp.csproj",
+                        SupportingFiles: [],
+                        HasLockfile: false),
+                    [new ManifestFileInput("SampleApp.csproj", SampleCsproj)],
+                    []));
+
+            var fakeUsageScanner = new FakeUsageScanner((_, targets) =>
+            {
+                var newtonsoft = targets.First(t => t.Name == "Newtonsoft.Json");
+                return new UsageScanResult(
+                    new Dictionary<string, IReadOnlyList<UsageLocation>>
+                    {
+                        [newtonsoft.PackageKey] =
+                        [
+                            new UsageLocation("src/Program.cs", 3, "using Newtonsoft.Json;")
+                        ]
+                    },
+                    []);
+            });
+
+            using var factory = CreateFactoryWithFakes(
+                registryClient: new FakeRegistryClient(
+                    Ecosystem.NuGet,
+                    queries => new RegistryBatchResult(
+                        queries.ToDictionary(
+                            q => q.PackageKey,
+                            q => new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.NuGet, q.CurrentVersion,
+                                LatestVersion: "13.0.3",
+                                LatestCompatibleVersion: "13.0.3",
+                                IsRuntimeCompatible: true,
+                                RepositoryUrl: "https://github.com/JamesNK/Newtonsoft.Json")),
+                        [])),
+                advisoryClient: new FakeAdvisoryClient(_ => new AdvisoryLookupResult(
+                    new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(), 0, [])),
+                changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                    new Dictionary<string, PackageChangelogResult>(), [])),
+                repoDiscoveryService: fakeDiscovery,
+                usageScanner: fakeUsageScanner);
+
+            using var client = factory.CreateClient();
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(tempDir.FullName), "repoPath");
+            form.Add(new StringContent("nuget-app-1"), "manifestId");
+
+            using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+            var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+            var events = await ReadSseEventsAsync(client, accepted.EventsUrl);
+            var stages = CollapseConsecutiveStages(events.Select(e => e.Stage));
+            Assert.Equal(
+                [
+                    AnalysisStage.Queued,
+                    AnalysisStage.Parsing,
+                    AnalysisStage.Registries,
+                    AnalysisStage.Advisories,
+                    AnalysisStage.Changelogs,
+                    AnalysisStage.Usage,
+                    AnalysisStage.Scoring,
+                    AnalysisStage.Completed
+                ],
+                stages);
+
+            using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+            Assert.Equal(HttpStatusCode.OK, resultResponse.StatusCode);
+            var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+            Assert.Equal(Ecosystem.NuGet, analysis.Ecosystem);
+            var pkg = Assert.Single(analysis.Packages);
+            Assert.Equal("Newtonsoft.Json", pkg.Name);
+            var usage = Assert.Single(pkg.UsageLocations);
+            Assert.Equal("src/Program.cs", usage.FilePath);
+            Assert.Equal(3, usage.LineNumber);
+            // Major(45) + DirectRuntime(15) + ConfirmedUsage(25) = 85 -> Critical
+            Assert.Equal(85, pkg.RiskScore);
+            Assert.Equal(RiskLevel.Critical, pkg.RiskLevel);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UploadWithRepoPath_WithoutUsageScanner_EmitsUsageScanSkippedWarningAndCompletes()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("dep-analyzer-nousage-");
+        try
+        {
+            using var factory = CreateFactoryWithFakes(
+                registryClient: new FakeRegistryClient(
+                    Ecosystem.Npm,
+                    queries => new RegistryBatchResult(
+                        queries.ToDictionary(
+                            q => q.PackageKey,
+                            q => new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: q.Name == "lodash" ? "5.0.0" : q.CurrentVersion,
+                                LatestCompatibleVersion: q.Name == "lodash" ? "5.0.0" : q.CurrentVersion,
+                                IsRuntimeCompatible: true)),
+                        [])),
+                advisoryClient: new FakeAdvisoryClient(_ => new AdvisoryLookupResult(
+                    new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(), 0, [])),
+                changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                    new Dictionary<string, PackageChangelogResult>(), [])));
+
+            using var client = factory.CreateClient();
+            using var form = CreateMultipartForm(
+                ("package.json", SamplePackageJson),
+                ("package-lock.json", SamplePackageLockJson));
+            form.Add(new StringContent(tempDir.FullName), "repoPath");
+
+            using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+            var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+            var events = await ReadSseEventsAsync(client, accepted.EventsUrl);
+            Assert.Contains(events, e => e.Stage == AnalysisStage.Usage);
+            Assert.Equal(AnalysisStage.Completed, events[^1].Stage);
+
+            using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+            Assert.Equal(HttpStatusCode.OK, resultResponse.StatusCode);
+            var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+            var warning = Assert.Single(analysis.Warnings, w => w.Code == WarningCode.UsageScanSkipped);
+            Assert.Equal(AnalysisStage.Usage, warning.Stage);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Upload_Returns202WhileRunning_AndReturns500ProblemDetailsOnFailure()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var factory = CreateFactoryWithFakes(
+            registryClient: new FakeRegistryClient(
+                Ecosystem.Npm,
+                async (_, ct) =>
+                {
+                    started.TrySetResult();
+                    await gate.Task.WaitAsync(ct);
+                    throw new InvalidOperationException("Simulated fatal registry failure.");
+                }),
+            advisoryClient: new FakeAdvisoryClient(_ => new AdvisoryLookupResult(
+                new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(), 0, [])),
+            changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                new Dictionary<string, PackageChangelogResult>(), [])));
+
+        using var client = factory.CreateClient();
+        using var form = CreateMultipartForm(("package-lock.json", SamplePackageLockJson));
+
+        using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+        var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var inProgressResponse = await client.GetAsync(accepted.ResultUrl);
+        Assert.Equal(HttpStatusCode.Accepted, inProgressResponse.StatusCode);
+        var latestProgress = await DeserializeAsync<AnalysisProgressEvent>(inProgressResponse.Content);
+        Assert.Equal(AnalysisStage.Registries, latestProgress.Stage);
+
+        gate.SetResult();
+
+        var events = await ReadSseEventsAsync(client, accepted.EventsUrl);
+        Assert.Equal(AnalysisStage.Failed, events[^1].Stage);
+        Assert.Contains("Simulated fatal registry failure", events[^1].ErrorMessage);
+
+        using var failedResponse = await client.GetAsync(accepted.ResultUrl);
+        Assert.Equal(HttpStatusCode.InternalServerError, failedResponse.StatusCode);
+        await AssertProblemDetailsAsync(failedResponse);
+    }
+
+    [Fact]
+    public async Task ModeB_WithoutRepoDiscoveryService_FailsCleanlyWith500ProblemDetails()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("dep-analyzer-nodiscovery-");
+        try
+        {
+            using var client = _baseFactory.CreateClient();
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(tempDir.FullName), "repoPath");
+            form.Add(new StringContent("manifest-xyz"), "manifestId");
+
+            using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+            var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+            var events = await ReadSseEventsAsync(client, accepted.EventsUrl);
+            Assert.Equal(AnalysisStage.Failed, events[^1].Stage);
+            Assert.Contains("discovery", events[^1].ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+            using var failedResponse = await client.GetAsync(accepted.ResultUrl);
+            Assert.Equal(HttpStatusCode.InternalServerError, failedResponse.StatusCode);
+            await AssertProblemDetailsAsync(failedResponse);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    private WebApplicationFactory<Program> CreateFactoryWithFakes(
+        IRegistryClient registryClient,
+        IAdvisoryClient advisoryClient,
+        IChangelogAnalyzer changelogAnalyzer,
+        IRepoDiscoveryService? repoDiscoveryService = null,
+        IUsageScanner? usageScanner = null)
+    {
+        return _baseFactory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IRegistryClient>();
+                services.RemoveAll<IAdvisoryClient>();
+                services.RemoveAll<IChangelogAnalyzer>();
+                services.RemoveAll<IRepoDiscoveryService>();
+                services.RemoveAll<IUsageScanner>();
+
+                services.AddSingleton(registryClient);
+                services.AddSingleton(advisoryClient);
+                services.AddSingleton(changelogAnalyzer);
+
+                if (repoDiscoveryService is not null)
+                {
+                    services.AddSingleton(repoDiscoveryService);
+                }
+
+                if (usageScanner is not null)
+                {
+                    services.AddSingleton(usageScanner);
+                }
+            });
+        });
+    }
+
+    private static MultipartFormDataContent CreateMultipartForm(params (string FileName, string Content)[] files)
+    {
+        var form = new MultipartFormDataContent();
+        foreach (var (fileName, content) in files)
+        {
+            var fileContent = new ByteArrayContent(Encoding.UTF8.GetBytes(content));
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            form.Add(fileContent, "files", fileName);
+        }
+
+        return form;
+    }
+
+    private static async Task<List<AnalysisProgressEvent>> ReadSseEventsAsync(HttpClient client, string eventsUrl)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var request = new HttpRequestMessage(HttpMethod.Get, eventsUrl);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+
+        var events = new List<AnalysisProgressEvent>();
+        await using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+
+        string? currentEvent = null;
+        while (await reader.ReadLineAsync(cts.Token) is { } line)
+        {
+            if (line.StartsWith("event:", StringComparison.Ordinal))
+            {
+                currentEvent = line["event:".Length..].Trim();
+            }
+            else if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                Assert.Equal("progress", currentEvent);
+                var json = line["data:".Length..].Trim();
+                var evt = JsonSerializer.Deserialize<AnalysisProgressEvent>(json, JsonOptions);
+                Assert.NotNull(evt);
+                events.Add(evt);
+            }
+        }
+
+        return events;
+    }
+
+    private static async Task WaitForCompletionAsync(HttpClient client, string resultUrl)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            using var response = await client.GetAsync(resultUrl);
+            if (response.StatusCode == HttpStatusCode.OK)
+            {
+                return;
+            }
+
+            Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+            await Task.Delay(25);
+        }
+
+        throw new TimeoutException($"Analysis at '{resultUrl}' did not complete in time.");
+    }
+
+    private static List<AnalysisStage> CollapseConsecutiveStages(IEnumerable<AnalysisStage> stages)
+    {
+        var collapsed = new List<AnalysisStage>();
+        foreach (var stage in stages)
+        {
+            if (collapsed.Count == 0 || collapsed[^1] != stage)
+            {
+                collapsed.Add(stage);
+            }
+        }
+
+        return collapsed;
+    }
+
+    private static async Task<T> DeserializeAsync<T>(HttpContent content)
+    {
+        var json = await content.ReadAsStringAsync();
+        var value = JsonSerializer.Deserialize<T>(json, JsonOptions);
+        Assert.NotNull(value);
+        return value;
+    }
+
+    private static async Task AssertProblemDetailsAsync(HttpResponseMessage response)
+    {
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var json = await response.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("status", out _));
+        Assert.True(doc.RootElement.TryGetProperty("title", out _));
+    }
+
+    private sealed class FakeRegistryClient : IRegistryClient
+    {
+        private readonly Func<IReadOnlyCollection<RegistryLookupQuery>, CancellationToken, Task<RegistryBatchResult>> _handler;
+
+        public FakeRegistryClient(
+            Ecosystem ecosystem,
+            Func<IReadOnlyCollection<RegistryLookupQuery>, RegistryBatchResult> handler)
+            : this(ecosystem, (queries, _) => Task.FromResult(handler(queries)))
+        {
+        }
+
+        public FakeRegistryClient(
+            Ecosystem ecosystem,
+            Func<IReadOnlyCollection<RegistryLookupQuery>, CancellationToken, Task<RegistryBatchResult>> handler)
+        {
+            Ecosystem = ecosystem;
+            _handler = handler;
+        }
+
+        public Ecosystem Ecosystem { get; }
+
+        public Task<RegistryBatchResult> LookupAsync(
+            IReadOnlyCollection<RegistryLookupQuery> queries,
+            CancellationToken cancellationToken = default) =>
+            _handler(queries, cancellationToken);
+    }
+
+    private sealed class FakeAdvisoryClient(
+        Func<IReadOnlyCollection<AdvisoryPackageQuery>, AdvisoryLookupResult> handler) : IAdvisoryClient
+    {
+        public Task<AdvisoryLookupResult> QueryAdvisoriesAsync(
+            IReadOnlyCollection<AdvisoryPackageQuery> packages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(handler(packages));
+    }
+
+    private sealed class FakeChangelogAnalyzer(
+        Func<IReadOnlyCollection<ChangelogQuery>, ChangelogAnalysisResult> handler) : IChangelogAnalyzer
+    {
+        public Task<ChangelogAnalysisResult> AnalyzeAsync(
+            IReadOnlyCollection<ChangelogQuery> packages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(handler(packages));
+    }
+
+    private sealed class FakeRepoDiscoveryService(LoadedRepoManifest loaded) : IRepoDiscoveryService
+    {
+        public Task<RepoDiscoveryResponse> DiscoverAsync(
+            string repoPath,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new RepoDiscoveryResponse(repoPath, [loaded.Manifest], []));
+
+        public Task<LoadedRepoManifest> LoadManifestAsync(
+            string repoPath,
+            string manifestId,
+            CancellationToken cancellationToken = default)
+        {
+            if (!string.Equals(manifestId, loaded.Manifest.Id, StringComparison.Ordinal))
+            {
+                throw new KeyNotFoundException($"Manifest '{manifestId}' not found.");
+            }
+
+            return Task.FromResult(loaded);
+        }
+    }
+
+    private sealed class FakeUsageScanner(
+        Func<string, IReadOnlyCollection<UsageScanTarget>, UsageScanResult> handler) : IUsageScanner
+    {
+        public Task<UsageScanResult> ScanAsync(
+            string repoPath,
+            IReadOnlyCollection<UsageScanTarget> targets,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(handler(repoPath, targets));
+    }
+}
