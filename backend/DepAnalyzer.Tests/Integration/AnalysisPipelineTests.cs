@@ -532,7 +532,9 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         var tempDir = Directory.CreateTempSubdirectory("dep-analyzer-nodiscovery-");
         try
         {
-            using var client = _baseFactory.CreateClient();
+            using var factory = _baseFactory.WithWebHostBuilder(builder =>
+                builder.ConfigureTestServices(services => services.RemoveAll<IRepoDiscoveryService>()));
+            using var client = factory.CreateClient();
             using var form = new MultipartFormDataContent();
             form.Add(new StringContent(tempDir.FullName), "repoPath");
             form.Add(new StringContent("manifest-xyz"), "manifestId");

@@ -1,4 +1,5 @@
 using DepAnalyzer.Api.Services.RepoScanner;
+using Microsoft.AspNetCore.Mvc;
 
 namespace DepAnalyzer.Api.Endpoints;
 
@@ -10,7 +11,7 @@ public static class RepoEndpoints
     {
         app.MapPost("/api/repo/discover", async (
             RepoDiscoverRequest? request,
-            IRepoDiscoveryService discoveryService,
+            [FromServices] IRepoDiscoveryService discoveryService,
             CancellationToken cancellationToken) =>
         {
             if (request is null || string.IsNullOrWhiteSpace(request.RepoPath))
