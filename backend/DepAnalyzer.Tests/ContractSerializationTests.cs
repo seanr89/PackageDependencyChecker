@@ -17,7 +17,8 @@ public sealed class ContractSerializationTests
         AssertEnumValues(new (Ecosystem Value, string Literal)[]
         {
             (Ecosystem.Npm, "npm"),
-            (Ecosystem.NuGet, "nuget")
+            (Ecosystem.NuGet, "nuget"),
+            (Ecosystem.Docker, "docker")
         });
 
         AssertEnumValues(new (DependencyScope Value, string Literal)[]

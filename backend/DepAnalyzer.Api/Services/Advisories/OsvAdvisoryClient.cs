@@ -77,21 +77,41 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
             advisoriesByPackage[packageList[i].PackageKey] = [];
         }
 
+        // Filter to packages with a valid OSV ecosystem (npm, NuGet, or Docker OS packages with OsvEcosystemOverride).
+        var queryableIndices = new List<int>(packageList.Count);
+        for (var i = 0; i < packageList.Count; i++)
+        {
+            if (TryResolveOsvEcosystem(packageList[i], out _))
+            {
+                queryableIndices.Add(i);
+            }
+        }
+
+        if (queryableIndices.Count == 0)
+        {
+            return new AdvisoryLookupResult(advisoriesByPackage, 0, []);
+        }
+
         var httpClient = _httpClientFactory.CreateClient(HttpClientName);
 
         // 1. Send chunked POST /v1/querybatch requests.
         var uniqueVulnIds = new HashSet<string>(StringComparer.Ordinal);
-        for (var offset = 0; offset < packageList.Count; offset += MaxBatchSize)
+        for (var offset = 0; offset < queryableIndices.Count; offset += MaxBatchSize)
         {
-            var chunkCount = Math.Min(MaxBatchSize, packageList.Count - offset);
-            var chunk = packageList.GetRange(offset, chunkCount);
+            var chunkCount = Math.Min(MaxBatchSize, queryableIndices.Count - offset);
+            var chunkIndices = queryableIndices.GetRange(offset, chunkCount);
 
             var batchRequest = new OsvBatchRequest(
-                chunk.Select(p => new OsvBatchQuery(
-                    Version: p.CurrentVersion.Trim(),
-                    Package: new OsvPackageRef(
-                        Name: p.Name.Trim(),
-                        Ecosystem: ToOsvEcosystem(p.Ecosystem)))).ToList());
+                chunkIndices.Select(idx =>
+                {
+                    var p = packageList[idx];
+                    TryResolveOsvEcosystem(p, out var eco);
+                    return new OsvBatchQuery(
+                        Version: p.CurrentVersion.Trim(),
+                        Package: new OsvPackageRef(
+                            Name: p.Name.Trim(),
+                            Ecosystem: eco));
+                }).ToList());
 
             try
             {
@@ -125,7 +145,7 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
                     continue;
                 }
 
-                var resultCount = Math.Min(chunk.Count, batchResponse.Results.Count);
+                var resultCount = Math.Min(chunkIndices.Count, batchResponse.Results.Count);
                 for (var i = 0; i < resultCount; i++)
                 {
                     var vulns = batchResponse.Results[i]?.Vulns;
@@ -134,6 +154,7 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
                         continue;
                     }
 
+                    var targetIndex = chunkIndices[i];
                     var seenForPackage = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var stub in vulns)
                     {
@@ -145,7 +166,7 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
                         var id = stub.Id.Trim();
                         if (seenForPackage.Add(id))
                         {
-                            vulnIdsByPackageIndex[offset + i].Add(id);
+                            vulnIdsByPackageIndex[targetIndex].Add(id);
                             uniqueVulnIds.Add(id);
                         }
                     }
@@ -339,8 +360,33 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
     {
         Ecosystem.Npm => "npm",
         Ecosystem.NuGet => "NuGet",
+        Ecosystem.Docker => "Docker",
         _ => throw new ArgumentOutOfRangeException(nameof(ecosystem), ecosystem, "Unsupported ecosystem.")
     };
+
+    private static bool TryResolveOsvEcosystem(AdvisoryPackageQuery query, out string osvEcosystem)
+    {
+        if (!string.IsNullOrWhiteSpace(query.OsvEcosystemOverride))
+        {
+            osvEcosystem = query.OsvEcosystemOverride.Trim();
+            return true;
+        }
+
+        if (query.Ecosystem == Ecosystem.Npm)
+        {
+            osvEcosystem = "npm";
+            return true;
+        }
+
+        if (query.Ecosystem == Ecosystem.NuGet)
+        {
+            osvEcosystem = "NuGet";
+            return true;
+        }
+
+        osvEcosystem = string.Empty;
+        return false;
+    }
 
     private static AdvisorySeverity MapSeverity(OsvVulnerability vuln)
     {

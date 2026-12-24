@@ -277,4 +277,28 @@ describe('UploadPanel', () => {
       );
     });
   });
+
+  it('accepts Dockerfile uploads and rejects mixing Docker with npm manifests', async () => {
+    const user = userEvent.setup();
+    const { container } = render(<UploadPanel onAnalysisStarted={vi.fn()} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+    const dockerfile = createFile('Dockerfile.prod', 'FROM node:20-alpine\nUSER node', 'text/plain');
+    fireEvent.change(input, { target: { files: [dockerfile] } });
+
+    const stagedList = screen.getByRole('list', { name: /staged files/i });
+    expect(within(stagedList).getByText('Dockerfile.prod')).toBeInTheDocument();
+    expect(within(stagedList).getByText('Docker')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /analyze dependencies/i })).toBeEnabled();
+
+    const pkgJson = createFile('package.json', '{}');
+    fireEvent.change(input, { target: { files: [pkgJson] } });
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/mixed npm and docker/i);
+    expect(screen.getByRole('button', { name: /analyze dependencies/i })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /remove package\.json/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /analyze dependencies/i })).toBeEnabled();
+  });
 });

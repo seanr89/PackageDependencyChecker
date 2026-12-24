@@ -14,6 +14,9 @@ Releases are automatically tagged on merges to `main` via [`.github/workflows/se
 ## [Unreleased]
 
 ### Added
+- Dockerfile vulnerability scanning (`Dockerfile`, `Dockerfile.*`, `*.Dockerfile`) across Mode A upload and Mode B repository discovery, including multi-stage `ARG` resolution, Docker Hub / MCR tag checks, pinned OS package OSV lookups, hardening checks (root user, `:latest`/unpinned tags, EOL images, `curl | sh`, remote `ADD`, redacted hardcoded secrets), and base image tag updates (#29).
+
+### Added
 - Automated semantic versioning workflow (`.github/workflows/semver-tag.yml`) and version bump helper (`scripts/next-version.sh`) supporting `#major`, `#minor`, and `#patch` commit directives with `minor` as the default on merges to `main`.
 - Initial `CHANGELOG.md` following Keep a Changelog format.
 - Explainer and agentic maintenance docs: `AGENTS.md`, `.github/README.md`, and `.github/copilot-instructions.md`.

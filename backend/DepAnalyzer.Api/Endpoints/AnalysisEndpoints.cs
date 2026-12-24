@@ -128,6 +128,7 @@ public static class AnalysisEndpoints
 
         var npmFiles = new List<IFormFile>();
         var nugetFiles = new List<IFormFile>();
+        var dockerFiles = new List<IFormFile>();
         var csprojCount = 0;
 
         foreach (var file in uploadedFiles)
@@ -154,21 +155,28 @@ public static class AnalysisEndpoints
             {
                 nugetFiles.Add(file);
             }
+            else if (DockerfileFileHelper.IsDockerfileName(safeFileName))
+            {
+                dockerFiles.Add(file);
+            }
             else
             {
                 return Results.Problem(
                     statusCode: StatusCodes.Status400BadRequest,
                     title: "Unsupported manifest file",
-                    detail: $"File '{safeFileName}' is not a supported manifest. Upload package-lock.json/package.json (npm) or .csproj/Directory.Packages.props/packages.lock.json (NuGet).");
+                    detail: $"File '{safeFileName}' is not a supported manifest. Upload package-lock.json/package.json (npm), .csproj/Directory.Packages.props/packages.lock.json (NuGet), or a Dockerfile.");
             }
         }
 
-        if (npmFiles.Count > 0 && nugetFiles.Count > 0)
+        var ecosystemCount = (npmFiles.Count > 0 ? 1 : 0)
+                             + (nugetFiles.Count > 0 ? 1 : 0)
+                             + (dockerFiles.Count > 0 ? 1 : 0);
+        if (ecosystemCount > 1)
         {
             return Results.Problem(
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Mixed ecosystems",
-                detail: "Mixed npm and NuGet manifests are not supported in a single analysis. Upload files for one ecosystem at a time.");
+                detail: "Mixed npm, NuGet, and Docker manifests are not supported in a single analysis. Upload files for one ecosystem at a time.");
         }
 
         Ecosystem expectedEcosystem;
@@ -178,6 +186,19 @@ public static class AnalysisEndpoints
         {
             expectedEcosystem = Ecosystem.Npm;
             selectedFiles = npmFiles;
+        }
+        else if (dockerFiles.Count > 0)
+        {
+            if (dockerFiles.Count > 1)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Multiple Dockerfiles",
+                    detail: "Only a single Dockerfile is supported per analysis.");
+            }
+
+            expectedEcosystem = Ecosystem.Docker;
+            selectedFiles = dockerFiles;
         }
         else
         {

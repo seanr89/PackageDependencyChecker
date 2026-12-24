@@ -6,6 +6,7 @@ public static class RegistryHttpClientNames
 {
     public const string Npm = "NpmRegistry";
     public const string NuGet = "NuGetRegistry";
+    public const string Docker = "DockerRegistry";
 }
 
 public sealed record RegistryLookupQuery(

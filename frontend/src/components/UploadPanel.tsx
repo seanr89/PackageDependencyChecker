@@ -28,6 +28,18 @@ const NUGET_COMPANION_FILENAMES = new Set([
   'packages.lock.json',
 ]);
 
+function isDockerfileName(fileName: string): boolean {
+  const baseName = fileName.trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  if (!baseName) {
+    return false;
+  }
+  return (
+    baseName === 'dockerfile' ||
+    baseName.startsWith('dockerfile.') ||
+    baseName.endsWith('.dockerfile')
+  );
+}
+
 function classifyFile(fileName: string): Ecosystem | null {
   const baseName = fileName.trim().split(/[\\/]/).pop()?.toLowerCase() ?? '';
   if (!baseName) {
@@ -38,6 +50,9 @@ function classifyFile(fileName: string): Ecosystem | null {
   }
   if (baseName.endsWith('.csproj') || NUGET_COMPANION_FILENAMES.has(baseName)) {
     return 'nuget';
+  }
+  if (isDockerfileName(baseName)) {
+    return 'docker';
   }
   return null;
 }
@@ -57,16 +72,19 @@ function formatFileSize(bytes: number): string {
 }
 
 function EcosystemBadge({ ecosystem }: { ecosystem: Ecosystem }) {
-  const isNpm = ecosystem === 'npm';
+  const styles =
+    ecosystem === 'npm'
+      ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+      : ecosystem === 'nuget'
+        ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+        : 'bg-sky-50 text-sky-700 ring-sky-600/20';
+  const label =
+    ecosystem === 'npm' ? 'npm' : ecosystem === 'nuget' ? 'NuGet' : 'Docker';
   return (
     <span
-      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
-        isNpm
-          ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
-          : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
-      }`}
+      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${styles}`}
     >
-      {isNpm ? 'npm' : 'NuGet'}
+      {label}
     </span>
   );
 }
@@ -103,14 +121,36 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
 
     const npmFiles = stagedFiles.filter((file) => classifyFile(file.name) === 'npm');
     const nugetFiles = stagedFiles.filter((file) => classifyFile(file.name) === 'nuget');
+    const dockerFiles = stagedFiles.filter((file) => classifyFile(file.name) === 'docker');
 
-    if (npmFiles.length > 0 && nugetFiles.length > 0) {
+    const presentEcosystems: string[] = [];
+    if (npmFiles.length > 0) presentEcosystems.push('npm');
+    if (nugetFiles.length > 0) presentEcosystems.push('NuGet');
+    if (dockerFiles.length > 0) presentEcosystems.push('Docker');
+
+    if (presentEcosystems.length > 1) {
       return {
         ecosystem: null,
-        error:
-          'Mixed npm and NuGet manifests are not supported in a single scan. Remove files from one ecosystem to continue.',
+        error: `Mixed ${presentEcosystems.join(' and ')} manifests are not supported in a single scan. Remove files from one ecosystem to continue.`,
         notice: null,
         isValid: false,
+      };
+    }
+
+    if (dockerFiles.length > 0) {
+      if (dockerFiles.length > 1) {
+        return {
+          ecosystem: 'docker' as const,
+          error: 'Only a single Dockerfile can be analyzed per scan. Remove extra Dockerfiles.',
+          notice: null,
+          isValid: false,
+        };
+      }
+      return {
+        ecosystem: 'docker' as const,
+        error: null,
+        notice: null,
+        isValid: true,
       };
     }
 
@@ -176,7 +216,7 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
         accepted.push(file);
       } else {
         rejected.push(
-          `'${file.name}' is not a supported manifest. Accepted: package-lock.json, package.json, .csproj, Directory.Packages.props, packages.lock.json.`,
+          `'${file.name}' is not a supported manifest. Accepted: package-lock.json, package.json, .csproj, Directory.Packages.props, packages.lock.json, Dockerfile.`,
         );
       }
     }
@@ -321,7 +361,7 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
         <div className="mb-5">
           <h2 className="text-lg font-semibold text-slate-900">Analyze Dependency Manifests</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Upload npm or NuGet manifest files directly, or discover a project inside a local repository path.
+            Upload npm, NuGet, or Dockerfile manifests directly, or discover a project inside a local repository path.
           </p>
         </div>
 
@@ -344,7 +384,6 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
             id="manifest-file-input"
             type="file"
             multiple
-            accept=".json,.csproj,.props"
             onChange={handleFileChange}
             className="sr-only"
           />
@@ -364,7 +403,8 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
             <span className="font-mono">package.json</span> &middot; NuGet:{' '}
             <span className="font-mono">.csproj</span>,{' '}
             <span className="font-mono">Directory.Packages.props</span>,{' '}
-            <span className="font-mono">packages.lock.json</span>
+            <span className="font-mono">packages.lock.json</span> &middot; Docker:{' '}
+            <span className="font-mono">Dockerfile</span>
           </p>
         </div>
 
