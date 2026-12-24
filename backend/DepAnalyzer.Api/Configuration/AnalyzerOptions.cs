@@ -1,0 +1,15 @@
+namespace DepAnalyzer.Api.Configuration;
+
+public sealed class AnalyzerOptions
+{
+    public const string SectionName = "Analyzer";
+
+    public int MaxConcurrentRequests { get; set; } = 8;
+    public int PackageCacheTtlMinutes { get; set; } = 15;
+    public int AnalysisRetentionMinutes { get; set; } = 60;
+    public int MaxTransitiveChangelogLookups { get; set; } = 25;
+    public int MaxFilesToScan { get; set; } = 5000;
+    public long MaxFileSizeBytes { get; set; } = 1_048_576;
+    public int MaxUsageLocationsPerPackage { get; set; } = 20;
+    public string[] AllowedCorsOrigins { get; set; } = [];
+}
