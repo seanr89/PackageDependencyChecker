@@ -1,14 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, RotateCcw, ShieldCheck } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import { getAnalysis, subscribeAnalysisEvents } from './api/analyzerClient';
+import { DependencyTable } from './components/DependencyTable';
 import { ProgressStepper } from './components/ProgressStepper';
+import { RiskMatrix } from './components/RiskMatrix';
+import { SummaryCards } from './components/SummaryCards';
 import { UploadPanel } from './components/UploadPanel';
+import { WarningsBanner } from './components/WarningsBanner';
 import type {
   AnalysisJobAccepted,
   AnalysisProgressEvent,
   AnalysisResponse,
   AnalysisStage,
+  PackageAnalysisResult,
+  RiskLevel,
 } from './types/analysis';
+import { type CveSeverityBucket, RISK_LEVEL_STYLES } from './utils/risk';
 
 type ViewState = 'upload' | 'progress' | 'dashboard';
 
@@ -31,7 +38,34 @@ export function App() {
   const [lastActiveStage, setLastActiveStage] =
     useState<Exclude<AnalysisStage, 'failed'>>('queued');
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [riskTierFilter, setRiskTierFilter] = useState<RiskLevel | null>(null);
+  const [cveSeverityFilter, setCveSeverityFilter] = useState<CveSeverityBucket | null>(null);
+  const [quickWinsOnly, setQuickWinsOnly] = useState(false);
+  const [upgradeableOnly, setUpgradeableOnly] = useState(false);
+  const [directOnly, setDirectOnly] = useState(false);
+  const [hasCvesOnly, setHasCvesOnly] = useState(false);
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+
+  const selectedPackage = useMemo(
+    () =>
+      analysis && selectedPackageId
+        ? analysis.packages.find((pkg) => pkg.id === selectedPackageId) ?? null
+        : null,
+    [analysis, selectedPackageId],
+  );
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setRiskTierFilter(null);
+    setCveSeverityFilter(null);
+    setQuickWinsOnly(false);
+    setUpgradeableOnly(false);
+    setDirectOnly(false);
+    setHasCvesOnly(false);
+    setSelectedPackageId(null);
+  };
 
   useEffect(() => {
     return () => {
@@ -48,10 +82,12 @@ export function App() {
     setProgress(null);
     setLastActiveStage('queued');
     setAnalysis(null);
+    resetFilters();
   };
 
   const handleAnalysisStarted = (accepted: AnalysisJobAccepted) => {
     cleanupRef.current?.();
+    resetFilters();
     setAnalysis(null);
     setAnalysisId(accepted.analysisId);
     setLastActiveStage('queued');
@@ -100,10 +136,47 @@ export function App() {
     });
   };
 
+  const handleToggleRiskTier = (level: RiskLevel) => {
+    setRiskTierFilter((prev) => (prev === level ? null : level));
+  };
+
+  const handleSelectMatrixCell = (riskLevel: RiskLevel, cveSeverity: CveSeverityBucket) => {
+    if (riskTierFilter === riskLevel && cveSeverityFilter === cveSeverity) {
+      setRiskTierFilter(null);
+      setCveSeverityFilter(null);
+      return;
+    }
+    setRiskTierFilter(riskLevel);
+    setCveSeverityFilter(cveSeverity);
+  };
+
+  const handleClearMatrixFilter = () => {
+    setRiskTierFilter(null);
+    setCveSeverityFilter(null);
+  };
+
+  const handleClearAllFilters = () => {
+    setSearchQuery('');
+    setRiskTierFilter(null);
+    setCveSeverityFilter(null);
+    setQuickWinsOnly(false);
+    setUpgradeableOnly(false);
+    setDirectOnly(false);
+    setHasCvesOnly(false);
+  };
+
+  const handleSelectPackage = (pkg: PackageAnalysisResult) => {
+    setSelectedPackageId((prev) => (prev === pkg.id ? null : pkg.id));
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
+        <div
+          className={`mx-auto flex h-16 items-center justify-between px-4 sm:px-6 lg:px-8 ${
+            view === 'dashboard' ? 'max-w-7xl' : 'max-w-6xl'
+          }`}
+        >
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
               <ShieldCheck className="h-5 w-5" aria-hidden="true" />
@@ -139,7 +212,11 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      <main
+        className={`mx-auto px-4 py-8 sm:px-6 lg:px-8 ${
+          view === 'dashboard' ? 'max-w-7xl' : 'max-w-6xl'
+        }`}
+      >
         {view === 'upload' && (
           <div className="mx-auto max-w-3xl">
             <UploadPanel onAnalysisStarted={handleAnalysisStarted} />
@@ -157,46 +234,112 @@ export function App() {
         )}
 
         {view === 'dashboard' && analysis && (
-          <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2 text-emerald-700">
-                  <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-                  <span className="text-sm font-semibold">Analysis ready</span>
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  <span className="text-xs font-semibold uppercase tracking-wide">
+                    Analysis complete
+                  </span>
                 </div>
-                <h2 className="mt-1 text-xl font-semibold text-slate-900">
+                <h2 className="mt-0.5 text-2xl font-bold tracking-tight text-slate-900">
                   {analysis.projectName}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Scan ID: <span className="font-mono">{analysisId}</span>
+                  {' · '}
+                  <span className="font-medium text-slate-700">
+                    {analysis.summary.totalPackages}
+                  </span>{' '}
+                  total {analysis.summary.totalPackages === 1 ? 'package' : 'packages'}
                   {analysis.targetRuntime ? ` · Target runtime: ${analysis.targetRuntime}` : ''}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-3 text-sm">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-center">
-                  <p className="text-xs font-medium text-slate-500">Packages</p>
-                  <p className="text-lg font-bold tabular-nums text-slate-900">
-                    {analysis.summary.totalPackages}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-center">
-                  <p className="text-xs font-medium text-slate-500">Upgradeable</p>
-                  <p className="text-lg font-bold tabular-nums text-slate-900">
-                    {analysis.summary.upgradeablePackages}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-center">
-                  <p className="text-xs font-medium text-slate-500">CVEs Fixed</p>
-                  <p className="text-lg font-bold tabular-nums text-slate-900">
-                    {analysis.summary.totalCvesFixedByUpgrades}
-                  </p>
-                </div>
-              </div>
             </div>
-            <p className="mt-5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-              Interactive dashboard cards, risk matrix, dependency table, detail drawer, and report export will render here.
-            </p>
-          </section>
+
+            <WarningsBanner warnings={analysis.warnings} />
+
+            <SummaryCards
+              summary={analysis.summary}
+              packages={analysis.packages}
+              riskTierFilter={riskTierFilter}
+              quickWinsOnly={quickWinsOnly}
+              onToggleRiskTier={handleToggleRiskTier}
+              onToggleQuickWins={() => setQuickWinsOnly((prev) => !prev)}
+            />
+
+            <RiskMatrix
+              packages={analysis.packages}
+              riskTierFilter={riskTierFilter}
+              cveSeverityFilter={cveSeverityFilter}
+              onSelectCell={handleSelectMatrixCell}
+              onClearMatrixFilter={handleClearMatrixFilter}
+            />
+
+            {/* Issue #13 hook: replace selected-package summary bar with PackageDetailDrawer */}
+            {selectedPackage && (
+              <div
+                role="region"
+                aria-label="Selected package summary"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm shadow-sm"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono font-semibold text-slate-900">
+                    {selectedPackage.name}
+                  </span>
+                  <span className="font-mono text-xs text-slate-600">
+                    {selectedPackage.currentVersion} → {selectedPackage.latestVersion}
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${
+                      RISK_LEVEL_STYLES[selectedPackage.riskLevel].badge
+                    }`}
+                  >
+                    {selectedPackage.riskLevel} ({selectedPackage.riskScore})
+                  </span>
+                  <span className="text-xs text-slate-600">
+                    {selectedPackage.securityAdvisories.length}{' '}
+                    {selectedPackage.securityAdvisories.length === 1 ? 'CVE' : 'CVEs'}
+                    {' · '}
+                    {selectedPackage.breakingChanges.length} breaking{' '}
+                    {selectedPackage.breakingChanges.length === 1 ? 'change' : 'changes'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPackageId(null)}
+                  aria-label="Dismiss selected package"
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  Close
+                </button>
+              </div>
+            )}
+
+            <DependencyTable
+              packages={analysis.packages}
+              searchQuery={searchQuery}
+              riskTierFilter={riskTierFilter}
+              cveSeverityFilter={cveSeverityFilter}
+              quickWinsOnly={quickWinsOnly}
+              upgradeableOnly={upgradeableOnly}
+              directOnly={directOnly}
+              hasCvesOnly={hasCvesOnly}
+              selectedPackageId={selectedPackageId}
+              onSearchChange={setSearchQuery}
+              onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
+              onToggleDirect={() => setDirectOnly((prev) => !prev)}
+              onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
+              onSelectAllChip={handleClearAllFilters}
+              onClearRiskFilter={() => setRiskTierFilter(null)}
+              onClearCveFilter={() => setCveSeverityFilter(null)}
+              onClearQuickWins={() => setQuickWinsOnly(false)}
+              onClearAllFilters={handleClearAllFilters}
+              onSelectPackage={handleSelectPackage}
+            />
+          </div>
         )}
       </main>
     </div>

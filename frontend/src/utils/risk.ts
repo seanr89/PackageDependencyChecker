@@ -1,0 +1,258 @@
+import type {
+  AdvisorySeverity,
+  PackageAnalysisResult,
+  RiskLevel,
+  SemVerJump,
+} from '../types/analysis';
+
+export const RISK_LEVELS: readonly RiskLevel[] = ['Critical', 'High', 'Medium', 'Low'];
+
+export const MATRIX_CVE_COLUMNS: readonly CveSeverityBucket[] = [
+  'Critical',
+  'High',
+  'Medium',
+  'Low',
+  'None',
+];
+
+export type CveSeverityBucket = Exclude<AdvisorySeverity, 'Unknown'> | 'None';
+
+export interface DashboardFilters {
+  searchQuery: string;
+  riskTierFilter: RiskLevel | null;
+  cveSeverityFilter: CveSeverityBucket | null;
+  quickWinsOnly: boolean;
+  upgradeableOnly: boolean;
+  directOnly: boolean;
+  hasCvesOnly: boolean;
+}
+
+const ADVISORY_SEVERITY_RANK: Record<AdvisorySeverity, number> = {
+  Critical: 5,
+  High: 4,
+  Medium: 3,
+  Low: 2,
+  Unknown: 1,
+};
+
+const SEMVER_JUMP_RANK: Record<SemVerJump, number> = {
+  Major: 4,
+  Minor: 3,
+  Prerelease: 2,
+  Patch: 1,
+  None: 0,
+};
+
+/**
+ * Returns the highest severity across a package's security advisories,
+ * or 'None' when no advisories are attached.
+ */
+export function getHighestAdvisorySeverity(
+  pkg: PackageAnalysisResult,
+): AdvisorySeverity | 'None' {
+  if (pkg.securityAdvisories.length === 0) {
+    return 'None';
+  }
+
+  let highest: AdvisorySeverity = pkg.securityAdvisories[0].severity;
+  let highestRank = ADVISORY_SEVERITY_RANK[highest] ?? 0;
+
+  for (let i = 1; i < pkg.securityAdvisories.length; i += 1) {
+    const severity = pkg.securityAdvisories[i].severity;
+    const rank = ADVISORY_SEVERITY_RANK[severity] ?? 0;
+    if (rank > highestRank) {
+      highest = severity;
+      highestRank = rank;
+    }
+  }
+
+  return highest;
+}
+
+/**
+ * Numeric rank suitable for sorting packages by Security Impact.
+ */
+export function getSecurityImpactSortValue(pkg: PackageAnalysisResult): number {
+  const highest = getHighestAdvisorySeverity(pkg);
+  if (highest === 'None') {
+    return 0;
+  }
+  return ADVISORY_SEVERITY_RANK[highest] * 1000 + pkg.securityAdvisories.length;
+}
+
+/**
+ * Numeric rank suitable for sorting packages by SemVer jump magnitude.
+ */
+export function getSemVerJumpSortValue(pkg: PackageAnalysisResult): number {
+  return SEMVER_JUMP_RANK[pkg.semVerJump] ?? 0;
+}
+
+/**
+ * Quick Wins are low-risk upgradeable packages that resolve at least one advisory.
+ * Packages with semVerJump === 'None' are strictly excluded.
+ */
+export function isQuickWin(pkg: PackageAnalysisResult): boolean {
+  return (
+    pkg.securityAdvisories.length > 0 &&
+    pkg.riskLevel === 'Low' &&
+    pkg.semVerJump !== 'None'
+  );
+}
+
+/**
+ * True when a runtime-compatible stepping-stone version exists and differs from latestVersion.
+ */
+export function hasCompatibleSteppingStone(pkg: PackageAnalysisResult): boolean {
+  return Boolean(
+    pkg.latestCompatibleVersion && pkg.latestCompatibleVersion !== pkg.latestVersion,
+  );
+}
+
+/**
+ * Count distinct source files containing usage matches for a package.
+ */
+export function getUsageFileCount(pkg: PackageAnalysisResult): number {
+  if (pkg.usageLocations.length === 0) {
+    return 0;
+  }
+  return new Set(pkg.usageLocations.map((loc) => loc.filePath)).size;
+}
+
+/**
+ * Returns true if any dashboard filter is currently narrowing results.
+ */
+export function hasActiveFilters(filters: DashboardFilters): boolean {
+  return (
+    filters.searchQuery.trim().length > 0 ||
+    filters.riskTierFilter !== null ||
+    filters.cveSeverityFilter !== null ||
+    filters.quickWinsOnly ||
+    filters.upgradeableOnly ||
+    filters.directOnly ||
+    filters.hasCvesOnly
+  );
+}
+
+/**
+ * Applies all unified dashboard cross-filters consistently.
+ */
+export function filterPackages(
+  packages: PackageAnalysisResult[],
+  filters: DashboardFilters,
+): PackageAnalysisResult[] {
+  const normalizedQuery = filters.searchQuery.trim().toLowerCase();
+
+  return packages.filter((pkg) => {
+    if (normalizedQuery && !pkg.name.toLowerCase().includes(normalizedQuery)) {
+      return false;
+    }
+    if (filters.riskTierFilter !== null && pkg.riskLevel !== filters.riskTierFilter) {
+      return false;
+    }
+    if (
+      filters.cveSeverityFilter !== null &&
+      getHighestAdvisorySeverity(pkg) !== filters.cveSeverityFilter
+    ) {
+      return false;
+    }
+    if (filters.quickWinsOnly && !isQuickWin(pkg)) {
+      return false;
+    }
+    if (filters.upgradeableOnly && pkg.semVerJump === 'None') {
+      return false;
+    }
+    if (filters.directOnly && !pkg.isDirect) {
+      return false;
+    }
+    if (filters.hasCvesOnly && pkg.securityAdvisories.length === 0) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export const RISK_LEVEL_STYLES: Record<
+  RiskLevel,
+  {
+    badge: string;
+    cardBase: string;
+    cardActive: string;
+    valueText: string;
+    dot: string;
+    label: string;
+  }
+> = {
+  Critical: {
+    badge: 'bg-red-50 text-red-700 ring-red-600/20',
+    cardBase: 'border-slate-200 bg-white hover:border-red-300 hover:bg-red-50/40',
+    cardActive: 'border-red-500 bg-red-50/70 ring-2 ring-red-500/30',
+    valueText: 'text-red-700',
+    dot: 'bg-red-500',
+    label: 'Critical',
+  },
+  High: {
+    badge: 'bg-orange-50 text-orange-700 ring-orange-600/20',
+    cardBase: 'border-slate-200 bg-white hover:border-orange-300 hover:bg-orange-50/40',
+    cardActive: 'border-orange-500 bg-orange-50/70 ring-2 ring-orange-500/30',
+    valueText: 'text-orange-700',
+    dot: 'bg-orange-500',
+    label: 'High',
+  },
+  Medium: {
+    badge: 'bg-amber-50 text-amber-800 ring-amber-600/20',
+    cardBase: 'border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/40',
+    cardActive: 'border-amber-500 bg-amber-50/70 ring-2 ring-amber-500/30',
+    valueText: 'text-amber-700',
+    dot: 'bg-amber-500',
+    label: 'Medium',
+  },
+  Low: {
+    badge: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+    cardBase: 'border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40',
+    cardActive: 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/30',
+    valueText: 'text-emerald-700',
+    dot: 'bg-emerald-500',
+    label: 'Low',
+  },
+};
+
+export const ADVISORY_SEVERITY_STYLES: Record<
+  AdvisorySeverity | 'None',
+  {
+    badge: string;
+    headerText: string;
+  }
+> = {
+  Critical: {
+    badge: 'bg-red-50 text-red-700 ring-red-600/20',
+    headerText: 'text-red-700',
+  },
+  High: {
+    badge: 'bg-orange-50 text-orange-700 ring-orange-600/20',
+    headerText: 'text-orange-700',
+  },
+  Medium: {
+    badge: 'bg-amber-50 text-amber-800 ring-amber-600/20',
+    headerText: 'text-amber-700',
+  },
+  Low: {
+    badge: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+    headerText: 'text-sky-700',
+  },
+  Unknown: {
+    badge: 'bg-slate-100 text-slate-700 ring-slate-500/20',
+    headerText: 'text-slate-600',
+  },
+  None: {
+    badge: 'bg-slate-50 text-slate-500 ring-slate-400/20',
+    headerText: 'text-slate-500',
+  },
+};
+
+export const SEMVER_JUMP_STYLES: Record<SemVerJump, string> = {
+  Major: 'bg-red-50 text-red-700 ring-red-600/20',
+  Minor: 'bg-blue-50 text-blue-700 ring-blue-600/20',
+  Patch: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+  Prerelease: 'bg-purple-50 text-purple-700 ring-purple-600/20',
+  None: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+};
