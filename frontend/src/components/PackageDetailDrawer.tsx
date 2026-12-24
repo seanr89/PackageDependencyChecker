@@ -65,6 +65,24 @@ function getRegistryUrl(pkg: PackageAnalysisResult): string | null {
     return getSafeExternalUrl(`https://www.npmjs.com/package/${encodedName}`);
   }
 
+  if (pkg.ecosystem === 'docker') {
+    if (!pkg.isDirect) {
+      return null;
+    }
+    const trimmed = pkg.name.trim();
+    if (trimmed.startsWith('mcr.microsoft.com/')) {
+      return getSafeExternalUrl(
+        `https://mcr.microsoft.com/en-us/artifact/mar/${trimmed.slice('mcr.microsoft.com/'.length)}/tags`,
+      );
+    }
+    if (!trimmed.includes('.') && !trimmed.includes(':')) {
+      return trimmed.includes('/')
+        ? getSafeExternalUrl(`https://hub.docker.com/r/${trimmed}`)
+        : getSafeExternalUrl(`https://hub.docker.com/_/${encodeURIComponent(trimmed)}`);
+    }
+    return null;
+  }
+
   return getSafeExternalUrl(
     `https://www.nuget.org/packages/${encodeURIComponent(pkg.name)}`,
   );
@@ -151,10 +169,16 @@ export function PackageDetailDrawer({
                   className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
                     pkg.ecosystem === 'npm'
                       ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
-                      : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                      : pkg.ecosystem === 'nuget'
+                        ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                        : 'bg-sky-50 text-sky-700 ring-sky-600/20'
                   }`}
                 >
-                  {pkg.ecosystem === 'npm' ? 'npm' : 'NuGet'}
+                  {pkg.ecosystem === 'npm'
+                    ? 'npm'
+                    : pkg.ecosystem === 'nuget'
+                      ? 'NuGet'
+                      : 'Docker'}
                 </span>
                 <span
                   className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
@@ -240,7 +264,11 @@ export function PackageDetailDrawer({
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                     >
-                      {pkg.ecosystem === 'npm' ? 'npm Registry' : 'NuGet Gallery'}
+                      {pkg.ecosystem === 'npm'
+                        ? 'npm Registry'
+                        : pkg.ecosystem === 'nuget'
+                          ? 'NuGet Gallery'
+                          : 'Container Registry'}
                       <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
                     </a>
                   )}

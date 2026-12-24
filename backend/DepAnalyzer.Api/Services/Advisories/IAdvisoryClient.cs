@@ -7,7 +7,8 @@ public sealed record AdvisoryPackageQuery(
     string Name,
     Ecosystem Ecosystem,
     string CurrentVersion,
-    string? LatestVersion = null);
+    string? LatestVersion = null,
+    string? OsvEcosystemOverride = null);
 
 public sealed record AdvisoryLookupResult(
     IReadOnlyDictionary<string, IReadOnlyList<SecurityAdvisory>> AdvisoriesByPackage,

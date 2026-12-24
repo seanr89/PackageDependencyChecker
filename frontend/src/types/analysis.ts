@@ -1,4 +1,4 @@
-export type Ecosystem = 'npm' | 'nuget';
+export type Ecosystem = 'npm' | 'nuget' | 'docker';
 export type DependencyScope = 'runtime' | 'dev' | 'test';
 export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
 export type AdvisorySeverity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Unknown';

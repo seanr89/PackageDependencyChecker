@@ -4,9 +4,10 @@ A **local-first, zero-database web application** for analyzing `npm` and `NuGet`
 
 ## Key Capabilities
 
-- **Dual Ecosystem Support (`npm` & `NuGet`):**
+- **Multi-Ecosystem Support (`npm`, `NuGet`, & `Docker`):**
   - `npm`: `package-lock.json` (lockfile v2/v3) with optional `package.json`, plus a degraded `package.json`-only fallback (emitting a `LOCKFILE_MISSING` warning).
   - `NuGet`: `.csproj` (single or multi-target TFMs, evaluated against the lowest TFM) with optional `Directory.Packages.props` (Central Package Management) and `packages.lock.json`.
+  - `Docker`: `Dockerfile`, `Dockerfile.*`, and `*.Dockerfile` (multi-stage `FROM` + `ARG` resolution, Docker Hub / MCR tag updates, pinned OS package OSV lookups, EOL base image checks, and hardening checks with secret value redaction).
 - **Two Analysis Modes:**
   - **Mode A (Manifest Upload):** Upload manifest files directly in the browser for registry, advisory, and changelog analysis.
   - **Mode B (Local Repo Discovery & Usage Scan):** Point the analyzer at a local repository path to discover manifests (`POST /api/repo/discover`) and scan source files for direct imports/`using` statements and matched breaking-change symbols.

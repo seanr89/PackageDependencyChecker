@@ -13,7 +13,9 @@ public sealed record ParsedDependency(
     string CurrentVersion,
     bool IsDirect,
     DependencyScope Scope,
-    IReadOnlyList<string> DependencyChain);
+    IReadOnlyList<string> DependencyChain,
+    IReadOnlyList<SecurityAdvisory>? InitialAdvisories = null,
+    string? OsvEcosystemOverride = null);
 
 public sealed record ParsedManifest(
     Ecosystem Ecosystem,

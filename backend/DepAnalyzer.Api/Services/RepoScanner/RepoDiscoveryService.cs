@@ -35,6 +35,7 @@ public sealed class RepoDiscoveryService : IRepoDiscoveryService
         var npmDirectories = new Dictionary<string, NpmDirectoryEntry>(RepoPathGuard.PathComparer);
         var csprojFiles = new List<FileInfo>();
         var nuGetLockByDir = new Dictionary<string, FileInfo>(RepoPathGuard.PathComparer);
+        var dockerFiles = new List<FileInfo>();
 
         var enumeration = RepoPathGuard.EnumerateFilesSafely(canonicalRoot, maxFiles, cancellationToken);
         foreach (var file in enumeration.Files)
@@ -68,6 +69,11 @@ public sealed class RepoDiscoveryService : IRepoDiscoveryService
             else if (string.Equals(fileName, NuGetLockFileName, StringComparison.OrdinalIgnoreCase))
             {
                 nuGetLockByDir[dirPath] = file;
+            }
+            else if (DockerfileFileHelper.IsDockerfileName(fileName))
+            {
+                dockerFiles.Add(file);
+                WarnIfOversized(file, canonicalRoot, maxFileSizeBytes, warnings);
             }
         }
 
@@ -145,6 +151,18 @@ public sealed class RepoDiscoveryService : IRepoDiscoveryService
                 PrimaryFile: primaryRel,
                 SupportingFiles: supporting,
                 HasLockfile: hasLockfile));
+        }
+
+        foreach (var dockerFile in dockerFiles)
+        {
+            var primaryRel = RepoPathGuard.ToRelativeNormalizedPath(canonicalRoot, dockerFile.FullName);
+            manifests.Add(new DiscoveredManifest(
+                Id: ComputeManifestId(Ecosystem.Docker, primaryRel),
+                Ecosystem: Ecosystem.Docker,
+                DisplayName: primaryRel,
+                PrimaryFile: primaryRel,
+                SupportingFiles: [],
+                HasLockfile: false));
         }
 
         manifests.Sort(static (a, b) =>

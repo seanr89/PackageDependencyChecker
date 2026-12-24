@@ -33,14 +33,17 @@ builder.Services.AddHttpClient(RegistryHttpClientNames.NuGet)
     {
         AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
     });
+builder.Services.AddHttpClient(RegistryHttpClientNames.Docker);
 builder.Services.AddHttpClient(OsvAdvisoryClient.HttpClientName);
 builder.Services.AddHttpClient(GitHubChangelogAnalyzer.HttpClientName);
 builder.Services.AddProblemDetails();
 
 builder.Services.AddSingleton<IManifestParser, NpmManifestParser>();
 builder.Services.AddSingleton<IManifestParser, NuGetManifestParser>();
+builder.Services.AddSingleton<IManifestParser, DockerfileManifestParser>();
 builder.Services.AddSingleton<IRegistryClient, NpmRegistryClient>();
 builder.Services.AddSingleton<IRegistryClient, NuGetRegistryClient>();
+builder.Services.AddSingleton<IRegistryClient, DockerRegistryClient>();
 builder.Services.AddSingleton<IAdvisoryClient, OsvAdvisoryClient>();
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();

@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import {
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  RotateCcw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import {
   getAnalysis,
   subscribeAnalysisEvents,
@@ -7,6 +14,7 @@ import {
 } from './api/analyzerClient';
 import { DependencyTable } from './components/DependencyTable';
 import { ExportMenu } from './components/ExportMenu';
+import { HowItWorksPage } from './components/HowItWorksPage';
 import { PackageDetailDrawer } from './components/PackageDetailDrawer';
 import { ProgressStepper } from './components/ProgressStepper';
 import { RiskMatrix } from './components/RiskMatrix';
@@ -60,6 +68,7 @@ export function App() {
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const [updatingPackageIds, setUpdatingPackageIds] = useState<Set<string>>(() => new Set());
   const [updateFeedback, setUpdateFeedback] = useState<UpdateFeedback | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
 
   const selectedPackage = useMemo(
@@ -94,6 +103,7 @@ export function App() {
     cleanupRef.current?.();
     cleanupRef.current = null;
     setView('upload');
+    setShowGuide(false);
     setAnalysisId(null);
     setProgress(null);
     setLastActiveStage('queued');
@@ -274,36 +284,64 @@ export function App() {
                   className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
                     analysis.ecosystem === 'npm'
                       ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
-                      : 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                      : analysis.ecosystem === 'nuget'
+                        ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                        : 'bg-sky-50 text-sky-700 ring-sky-600/20'
                   }`}
                 >
-                  {analysis.ecosystem === 'npm' ? 'npm' : 'NuGet'}
+                  {analysis.ecosystem === 'npm'
+                    ? 'npm'
+                    : analysis.ecosystem === 'nuget'
+                      ? 'NuGet'
+                      : 'Docker'}
                 </span>
               )}
             </div>
           </div>
 
-          {view !== 'upload' && (
-            <div className="flex items-center gap-2">
-              {analysis && analysisId && <ExportMenu analysisId={analysisId} />}
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-              >
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                New Scan
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowGuide((prev) => !prev)}
+              aria-pressed={showGuide}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
+                showGuide
+                  ? 'border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">How it works</span>
+            </button>
+            {view !== 'upload' && !showGuide && (
+              <>
+                {analysis && analysisId && <ExportMenu analysisId={analysisId} />}
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  New Scan
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
       <main
         className={`mx-auto px-4 py-8 sm:px-6 lg:px-8 ${
-          view === 'dashboard' ? 'max-w-7xl' : 'max-w-6xl'
+          !showGuide && view === 'dashboard' ? 'max-w-7xl' : 'max-w-6xl'
         }`}
       >
+        {showGuide ? (
+          <HowItWorksPage
+            onBack={() => setShowGuide(false)}
+            backLabel={view === 'dashboard' ? 'Back to Results' : 'Back to Scanner'}
+          />
+        ) : (
+          <>
         {view === 'upload' && (
           <div className="mx-auto max-w-3xl">
             <UploadPanel onAnalysisStarted={handleAnalysisStarted} />
@@ -438,6 +476,8 @@ export function App() {
               onUpdatePackage={(pkg) => handleUpdatePackages([pkg])}
             />
           </div>
+        )}
+          </>
         )}
       </main>
     </div>

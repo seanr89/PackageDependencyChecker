@@ -260,6 +260,70 @@ public sealed class PackageUpdaterServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdatePackagesAsync_Docker_UpdatesBaseImageTagInDockerfile()
+    {
+        var dockerFilePath = Path.Combine(_tempDir, "Dockerfile");
+        await File.WriteAllTextAsync(dockerFilePath, """
+            FROM node:18.19.0-alpine AS builder
+            WORKDIR /app
+            USER node
+            """);
+
+        var analysis = new AnalysisResponse(
+            AnalysisId: "docker-1",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.Docker,
+            ProjectName: "Dockerfile",
+            TargetRuntime: null,
+            Summary: new AnalysisSummary(
+                TotalPackages: 1,
+                UpgradeablePackages: 1,
+                RiskCounts: new Dictionary<RiskLevel, int>
+                {
+                    [RiskLevel.Critical] = 0,
+                    [RiskLevel.High] = 1,
+                    [RiskLevel.Medium] = 0,
+                    [RiskLevel.Low] = 0
+                },
+                TotalCvesFixedByUpgrades: 0),
+            Packages:
+            [
+                new PackageAnalysisResult(
+                    Id: "docker:node@18.19.0-alpine",
+                    Name: "node",
+                    Ecosystem: Ecosystem.Docker,
+                    CurrentVersion: "18.19.0-alpine",
+                    LatestVersion: "22.12.0-alpine",
+                    LatestCompatibleVersion: "22.12.0-alpine",
+                    SemVerJump: SemVerJump.Major,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["Dockerfile", "builder", "node"],
+                    RiskLevel: RiskLevel.High,
+                    RiskScore: 75,
+                    RiskFactors: ["Major jump"],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: [])
+            ],
+            Warnings: [],
+            RepoPath: _tempDir,
+            PrimaryManifestFile: "Dockerfile");
+
+        var response = await _updater.UpdatePackagesAsync(
+            analysis,
+            new PackageUpdateRequest([new PackageUpdateTargetRequest("docker:node@18.19.0-alpine")]));
+
+        var item = Assert.Single(response.Results);
+        Assert.Equal(PackageUpdateStatus.Updated, item.Status);
+        Assert.Equal("22.12.0-alpine", item.UpdatedVersion);
+
+        var updatedText = await File.ReadAllTextAsync(dockerFilePath);
+        Assert.Contains("FROM node:22.12.0-alpine AS builder", updatedText);
+        Assert.Equal(SemVerJump.None, response.Analysis.Packages[0].SemVerJump);
+    }
+
+    [Fact]
     public async Task UpdatePackagesAsync_ThrowsWhenRepoPathIsMissing()
     {
         var analysis = new AnalysisResponse(

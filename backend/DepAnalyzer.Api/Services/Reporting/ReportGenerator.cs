@@ -159,13 +159,21 @@ public sealed class ReportGenerator : IReportGenerator
         return string.IsNullOrWhiteSpace(uri.Host) ? null : uri.AbsoluteUri;
     }
 
+    private static string FormatEcosystemLabel(Ecosystem ecosystem) => ecosystem switch
+    {
+        Ecosystem.Npm => "npm",
+        Ecosystem.NuGet => "NuGet",
+        Ecosystem.Docker => "Docker",
+        _ => ecosystem.ToString()
+    };
+
     private static string BuildMarkdown(
         AnalysisResponse analysis,
         IReadOnlyList<PackageAnalysisResult> filteredPackages,
         RiskLevel? minRiskLevel)
     {
         var sb = new StringBuilder();
-        var ecosystemLabel = analysis.Ecosystem == Ecosystem.Npm ? "npm" : "NuGet";
+        var ecosystemLabel = FormatEcosystemLabel(analysis.Ecosystem);
 
         sb.Append("# Dependency Upgrade Risk Report — ");
         sb.AppendLine(MdInline(analysis.ProjectName));
@@ -428,7 +436,7 @@ public sealed class ReportGenerator : IReportGenerator
         RiskLevel? minRiskLevel)
     {
         var sb = new StringBuilder();
-        var ecosystemLabel = analysis.Ecosystem == Ecosystem.Npm ? "npm" : "NuGet";
+        var ecosystemLabel = FormatEcosystemLabel(analysis.Ecosystem);
         var quickWins = SortPackages(filteredPackages.Where(IsQuickWin)).ToArray();
 
         sb.AppendLine("<!DOCTYPE html>");

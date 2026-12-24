@@ -9,7 +9,10 @@ public enum Ecosystem
     Npm,
 
     [JsonStringEnumMemberName("nuget")]
-    NuGet
+    NuGet,
+
+    [JsonStringEnumMemberName("docker")]
+    Docker
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<DependencyScope>))]

@@ -105,6 +105,12 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
                         pkg,
                         resolvedTargetVersion,
                         cancellationToken).ConfigureAwait(false),
+                    Ecosystem.Docker => await UpdateDockerfileManifestAsync(
+                        canonicalRepoRoot,
+                        analysis.PrimaryManifestFile,
+                        pkg,
+                        resolvedTargetVersion,
+                        cancellationToken).ConfigureAwait(false),
                     _ => throw new NotSupportedException($"Unsupported ecosystem '{analysis.Ecosystem}'.")
                 };
 
@@ -392,6 +398,75 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         }
 
         return updated;
+    }
+
+    private static async Task<IReadOnlyList<string>> UpdateDockerfileManifestAsync(
+        string canonicalRepoRoot,
+        string? primaryManifestFile,
+        PackageAnalysisResult pkg,
+        string targetVersion,
+        CancellationToken cancellationToken)
+    {
+        if (!pkg.IsDirect)
+        {
+            return [];
+        }
+
+        var dockerFilePath = ResolveDockerfilePath(canonicalRepoRoot, primaryManifestFile);
+        if (dockerFilePath is null)
+        {
+            throw new InvalidOperationException(
+                "Could not locate the Dockerfile in the local repository to apply the update.");
+        }
+
+        var content = await File.ReadAllTextAsync(dockerFilePath, cancellationToken).ConfigureAwait(false);
+        var escapedImage = Regex.Escape(pkg.Name);
+        var fromPattern = new Regex(
+            $@"^(?<prefix>\s*FROM\s+(?:--\S+\s+)*)(?<image>{escapedImage})(?::(?<tag>[^\s@]+))?(?<digest>@sha256:[a-fA-F0-9]+)?(?<suffix>(?:\s+AS\s+\S+)?\s*)$",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+        var updated = false;
+        var nextContent = fromPattern.Replace(content, match =>
+        {
+            updated = true;
+            return $"{match.Groups["prefix"].Value}{match.Groups["image"].Value}:{targetVersion}{match.Groups["suffix"].Value}";
+        });
+
+        if (!updated)
+        {
+            return [];
+        }
+
+        await File.WriteAllTextAsync(
+                dockerFilePath,
+                nextContent,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        var relativePath = Path.GetRelativePath(canonicalRepoRoot, dockerFilePath).Replace('\\', '/');
+        return [relativePath];
+    }
+
+    private static string? ResolveDockerfilePath(string canonicalRepoRoot, string? primaryManifestFile)
+    {
+        if (!string.IsNullOrWhiteSpace(primaryManifestFile))
+        {
+            var normalized = primaryManifestFile.Replace('\\', '/').TrimStart('/');
+            if (RepoPathGuard.TryResolveSafeFile(canonicalRepoRoot, normalized, out var directPath, out _) &&
+                File.Exists(directPath))
+            {
+                return directPath;
+            }
+        }
+
+        if (RepoPathGuard.TryResolveSafeFile(canonicalRepoRoot, "Dockerfile", out var rootDockerfile, out _) &&
+            File.Exists(rootDockerfile))
+        {
+            return rootDockerfile;
+        }
+
+        return null;
     }
 
     private static string? ResolveCsprojPath(string canonicalRepoRoot, string? primaryManifestFile)

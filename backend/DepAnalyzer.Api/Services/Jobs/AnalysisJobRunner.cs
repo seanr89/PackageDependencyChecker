@@ -174,6 +174,7 @@ public sealed class AnalysisJobRunner : BackgroundService
                 $"No registry client is registered for ecosystem '{parsedManifest.Ecosystem}'.");
 
         var registryQueries = dependencies
+            .Where(dep => dep.Ecosystem != Ecosystem.Docker || dep.IsDirect)
             .Select(dep => new RegistryLookupQuery(
                 PackageKey: dep.Id,
                 Name: dep.Name,
@@ -234,7 +235,8 @@ public sealed class AnalysisJobRunner : BackgroundService
                     Name: dep.Name,
                     Ecosystem: dep.Ecosystem,
                     CurrentVersion: dep.CurrentVersion,
-                    LatestVersion: reg.LatestVersion);
+                    LatestVersion: reg.LatestVersion,
+                    OsvEcosystemOverride: dep.OsvEcosystemOverride);
             })
             .ToList();
 
@@ -394,9 +396,12 @@ public sealed class AnalysisJobRunner : BackgroundService
         foreach (var dep in dependencies)
         {
             var reg = registryByKey[dep.Id];
-            var advisories = advisoryResult.AdvisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
+            var queriedAdvisories = advisoryResult.AdvisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
                 ? foundAdvisories
                 : [];
+            IReadOnlyList<SecurityAdvisory> advisories = dep.InitialAdvisories is { Count: > 0 }
+                ? [.. dep.InitialAdvisories, .. queriedAdvisories]
+                : queriedAdvisories;
             var changelog = changelogResult.ResultsByPackage.TryGetValue(dep.Id, out var foundChangelog)
                 ? foundChangelog
                 : null;
