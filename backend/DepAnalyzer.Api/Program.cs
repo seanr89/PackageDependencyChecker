@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Options;
 using DepAnalyzer.Api.Configuration;
 using DepAnalyzer.Api.Endpoints;
 using DepAnalyzer.Api.Services.Advisories;
@@ -69,11 +71,71 @@ var app = builder.Build();
 app.UseExceptionHandler();
 app.UseCors(CorsPolicyName);
 
+var resolvedFrontendDistPath = ResolveFrontendDistPath(
+    app.Services.GetRequiredService<IOptions<AnalyzerOptions>>().Value.FrontendDistPath,
+    app.Environment.ContentRootPath);
+
+string? indexHtmlPath = null;
+if (resolvedFrontendDistPath is not null)
+{
+    indexHtmlPath = Path.Combine(resolvedFrontendDistPath, "index.html");
+    var fileProvider = new PhysicalFileProvider(resolvedFrontendDistPath);
+    app.Lifetime.ApplicationStopping.Register(fileProvider.Dispose);
+
+    app.UseDefaultFiles(new DefaultFilesOptions
+    {
+        FileProvider = fileProvider
+    });
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = fileProvider
+    });
+}
+
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapAnalysisEndpoints();
 app.MapRepoEndpoints();
 app.MapReportEndpoints();
 
+if (indexHtmlPath is not null)
+{
+    app.MapFallback(async context =>
+    {
+        if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
+            (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        context.Response.ContentType = "text/html; charset=utf-8";
+        if (HttpMethods.IsGet(context.Request.Method))
+        {
+            await context.Response.SendFileAsync(indexHtmlPath);
+        }
+    });
+}
+
 app.Run();
+
+static string? ResolveFrontendDistPath(string? configuredPath, string contentRootPath)
+{
+    if (!string.IsNullOrWhiteSpace(configuredPath))
+    {
+        var fullConfiguredPath = Path.GetFullPath(configuredPath, contentRootPath);
+        return IsValidSpaDirectory(fullConfiguredPath) ? fullConfiguredPath : null;
+    }
+
+    string[] candidates =
+    [
+        Path.GetFullPath(Path.Combine(contentRootPath, "../../frontend/dist")),
+        Path.Combine(contentRootPath, "wwwroot")
+    ];
+
+    return candidates.FirstOrDefault(IsValidSpaDirectory);
+}
+
+static bool IsValidSpaDirectory(string directoryPath) =>
+    Directory.Exists(directoryPath) && File.Exists(Path.Combine(directoryPath, "index.html"));
 
 public partial class Program;
