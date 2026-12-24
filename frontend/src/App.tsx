@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, RotateCcw, ShieldCheck } from 'lucide-react';
 import { getAnalysis, subscribeAnalysisEvents } from './api/analyzerClient';
 import { DependencyTable } from './components/DependencyTable';
+import { ExportMenu } from './components/ExportMenu';
+import { PackageDetailDrawer } from './components/PackageDetailDrawer';
 import { ProgressStepper } from './components/ProgressStepper';
 import { RiskMatrix } from './components/RiskMatrix';
 import { SummaryCards } from './components/SummaryCards';
@@ -15,7 +17,7 @@ import type {
   PackageAnalysisResult,
   RiskLevel,
 } from './types/analysis';
-import { type CveSeverityBucket, RISK_LEVEL_STYLES } from './utils/risk';
+import type { CveSeverityBucket } from './utils/risk';
 
 type ViewState = 'upload' | 'progress' | 'dashboard';
 
@@ -200,14 +202,17 @@ export function App() {
           </div>
 
           {view !== 'upload' && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              New Scan
-            </button>
+            <div className="flex items-center gap-2">
+              {analysis && analysisId && <ExportMenu analysisId={analysisId} />}
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+              >
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                New Scan
+              </button>
+            </div>
           )}
         </div>
       </header>
@@ -277,47 +282,6 @@ export function App() {
               onClearMatrixFilter={handleClearMatrixFilter}
             />
 
-            {/* Issue #13 hook: replace selected-package summary bar with PackageDetailDrawer */}
-            {selectedPackage && (
-              <div
-                role="region"
-                aria-label="Selected package summary"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm shadow-sm"
-              >
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <span className="font-mono font-semibold text-slate-900">
-                    {selectedPackage.name}
-                  </span>
-                  <span className="font-mono text-xs text-slate-600">
-                    {selectedPackage.currentVersion} → {selectedPackage.latestVersion}
-                  </span>
-                  <span
-                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset ${
-                      RISK_LEVEL_STYLES[selectedPackage.riskLevel].badge
-                    }`}
-                  >
-                    {selectedPackage.riskLevel} ({selectedPackage.riskScore})
-                  </span>
-                  <span className="text-xs text-slate-600">
-                    {selectedPackage.securityAdvisories.length}{' '}
-                    {selectedPackage.securityAdvisories.length === 1 ? 'CVE' : 'CVEs'}
-                    {' · '}
-                    {selectedPackage.breakingChanges.length} breaking{' '}
-                    {selectedPackage.breakingChanges.length === 1 ? 'change' : 'changes'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPackageId(null)}
-                  aria-label="Dismiss selected package"
-                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  Close
-                </button>
-              </div>
-            )}
-
             <DependencyTable
               packages={analysis.packages}
               searchQuery={searchQuery}
@@ -338,6 +302,11 @@ export function App() {
               onClearQuickWins={() => setQuickWinsOnly(false)}
               onClearAllFilters={handleClearAllFilters}
               onSelectPackage={handleSelectPackage}
+            />
+
+            <PackageDetailDrawer
+              pkg={selectedPackage}
+              onClose={() => setSelectedPackageId(null)}
             />
           </div>
         )}
