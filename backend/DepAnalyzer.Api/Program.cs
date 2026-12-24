@@ -7,6 +7,7 @@ using DepAnalyzer.Api.Services.Changelogs;
 using DepAnalyzer.Api.Services.Jobs;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
+using DepAnalyzer.Api.Services.Reporting;
 using DepAnalyzer.Api.Services.RepoScanner;
 using DepAnalyzer.Api.Services.Scoring;
 
@@ -40,6 +41,7 @@ builder.Services.AddSingleton<IRegistryClient, NuGetRegistryClient>();
 builder.Services.AddSingleton<IAdvisoryClient, OsvAdvisoryClient>();
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();
+builder.Services.AddSingleton<IReportGenerator, ReportGenerator>();
 builder.Services.AddSingleton<IRepoDiscoveryService, RepoDiscoveryService>();
 builder.Services.AddSingleton<IUsageScanner, LocalUsageScanner>();
 builder.Services.AddSingleton<IAnalysisJobStore, AnalysisJobStore>();
@@ -70,6 +72,7 @@ app.UseCors(CorsPolicyName);
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapAnalysisEndpoints();
 app.MapRepoEndpoints();
+app.MapReportEndpoints();
 
 app.Run();
 
