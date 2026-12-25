@@ -1,16 +1,19 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   ArrowUpCircle,
+  Check,
   ChevronRight,
   Code2,
+  Copy,
   ExternalLink,
   GitBranch,
   Info,
   Loader2,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
   X,
 } from 'lucide-react';
 import type { PackageAnalysisResult } from '../types/analysis';
@@ -20,6 +23,7 @@ import {
   RISK_LEVEL_STYLES,
   SEMVER_JUMP_STYLES,
 } from '../utils/risk';
+import { getManualUpgradeCommand } from '../utils/upgradeCommand';
 
 export interface PackageDetailDrawerProps {
   pkg: PackageAnalysisResult | null;
@@ -27,6 +31,7 @@ export interface PackageDetailDrawerProps {
   canUpdate?: boolean;
   isUpdating?: boolean;
   onUpdatePackage?: (pkg: PackageAnalysisResult) => void | Promise<void>;
+  primaryManifestFile?: string;
 }
 
 const HTTP_URL_PATTERN = /^https?:\/\//i;
@@ -94,14 +99,56 @@ export function PackageDetailDrawer({
   canUpdate = false,
   isUpdating = false,
   onUpdatePackage,
+  primaryManifestFile,
 }: PackageDetailDrawerProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
+  const copyResetTimerRef = useRef<number | null>(null);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    setCopyStatus('idle');
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+  }, [pkg?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopyCommand = async (command: string) => {
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(command);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('error');
+    }
+
+    copyResetTimerRef.current = window.setTimeout(() => {
+      setCopyStatus('idle');
+      copyResetTimerRef.current = null;
+    }, 2000);
+  };
 
   useEffect(() => {
     if (!pkg) {
@@ -138,6 +185,7 @@ export function PackageDetailDrawer({
   const showSteppingStone = hasCompatibleSteppingStone(pkg);
   const targetVersion = pkg.latestCompatibleVersion ?? pkg.latestVersion;
   const isUpdatable = pkg.semVerJump !== 'None' && pkg.currentVersion !== targetVersion;
+  const manualUpgrade = getManualUpgradeCommand(pkg, primaryManifestFile);
 
   return (
     <div
@@ -293,6 +341,50 @@ export function PackageDetailDrawer({
                       Release Notes
                       <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
                     </a>
+                  )}
+                </div>
+              )}
+
+              {manualUpgrade && (
+                <div className="pt-1.5 space-y-1">
+                  <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs">
+                    <Terminal
+                      className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <code
+                      data-testid="manual-upgrade-command"
+                      className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-slate-800"
+                    >
+                      {manualUpgrade.command}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCommand(manualUpgrade.command)}
+                      aria-label={
+                        copyStatus === 'copied'
+                          ? 'Copied upgrade command'
+                          : 'Copy manual upgrade command'
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      {copyStatus === 'copied' ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                          <span className="text-emerald-700">Copied</span>
+                        </>
+                      ) : copyStatus === 'error' ? (
+                        <span className="text-rose-600">Copy failed</span>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {manualUpgrade.note && (
+                    <p className="text-xs text-slate-500">{manualUpgrade.note}</p>
                   )}
                 </div>
               )}

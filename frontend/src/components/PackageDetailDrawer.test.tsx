@@ -263,4 +263,74 @@ describe('PackageDetailDrawer', () => {
     await user.click(screen.getByTestId('drawer-backdrop'));
     expect(onClose).toHaveBeenCalledTimes(3);
   });
+
+  it('shows copyable manual upgrade command alongside Update action even when canUpdate is false', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage()}
+        onClose={vi.fn()}
+        canUpdate={false}
+        onUpdatePackage={vi.fn()}
+      />,
+    );
+
+    const updateButton = screen.getByRole('button', { name: /Update to 1\.6\.8/i });
+    expect(updateButton).toBeDisabled();
+
+    const commandEl = screen.getByTestId('manual-upgrade-command');
+    expect(commandEl).toHaveTextContent('npm install axios@1.6.8');
+
+    const copyButton = screen.getByRole('button', { name: /Copy manual upgrade command/i });
+    expect(copyButton).toBeEnabled();
+
+    await user.click(copyButton);
+    expect(writeText).toHaveBeenCalledWith('npm install axios@1.6.8');
+    expect(await screen.findByText('Copied')).toBeInTheDocument();
+  });
+
+  it('renders NuGet command with primaryManifestFile and transitive note', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          id: 'nuget:newtonsoft.json@12.0.3',
+          name: 'Newtonsoft.Json',
+          ecosystem: 'nuget',
+          currentVersion: '12.0.3',
+          latestVersion: '13.0.3',
+          latestCompatibleVersion: '13.0.3',
+          isDirect: false,
+        })}
+        onClose={vi.fn()}
+        primaryManifestFile="src/Api/Api.csproj"
+      />,
+    );
+
+    expect(screen.getByTestId('manual-upgrade-command')).toHaveTextContent(
+      'dotnet add src/Api/Api.csproj package Newtonsoft.Json --version 13.0.3',
+    );
+    expect(screen.getByText(/Transitive dependency/i)).toBeInTheDocument();
+  });
+
+  it('does not render a manual upgrade command for up-to-date packages', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          semVerJump: 'None',
+          currentVersion: '1.7.9',
+          latestVersion: '1.7.9',
+          latestCompatibleVersion: '1.7.9',
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('manual-upgrade-command')).not.toBeInTheDocument();
+  });
 });
