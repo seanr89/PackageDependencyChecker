@@ -474,6 +474,7 @@ export function App() {
               canUpdate={Boolean(analysis.repoPath)}
               isUpdating={Boolean(selectedPackage && updatingPackageIds.has(selectedPackage.id))}
               onUpdatePackage={(pkg) => handleUpdatePackages([pkg])}
+              primaryManifestFile={analysis.primaryManifestFile}
             />
           </div>
         )}
