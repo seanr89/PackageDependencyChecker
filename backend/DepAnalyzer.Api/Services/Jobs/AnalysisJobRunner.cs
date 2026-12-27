@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using DepAnalyzer.Api.Models;
 using DepAnalyzer.Api.Services.Advisories;
 using DepAnalyzer.Api.Services.Changelogs;
+using DepAnalyzer.Api.Services.Health;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
 using DepAnalyzer.Api.Services.RepoScanner;
@@ -100,6 +101,7 @@ public sealed class AnalysisJobRunner : BackgroundService
         var registryClients = services.GetServices<IRegistryClient>().ToList();
         var advisoryClient = services.GetRequiredService<IAdvisoryClient>();
         var changelogAnalyzer = services.GetRequiredService<IChangelogAnalyzer>();
+        var healthAnalyzer = services.GetService<IPackageHealthAnalyzer>();
         var scoringEngine = services.GetRequiredService<IRiskScoringEngine>();
 
         var warnings = new List<AnalysisWarning>();
@@ -286,6 +288,37 @@ public sealed class AnalysisJobRunner : BackgroundService
             .ConfigureAwait(false);
         warnings.AddRange(changelogResult.Warnings);
 
+        var healthByKey = new Dictionary<string, PackageHealth>(StringComparer.Ordinal);
+        if (healthAnalyzer is not null)
+        {
+            var healthQueries = dependencies
+                .Select(dep =>
+                {
+                    var reg = registryByKey[dep.Id];
+                    return new PackageHealthQuery(
+                        PackageKey: dep.Id,
+                        Name: dep.Name,
+                        Ecosystem: dep.Ecosystem,
+                        IsDirect: dep.IsDirect,
+                        IsDeprecated: reg.IsDeprecated,
+                        DeprecationMessage: reg.DeprecationMessage,
+                        AlternatePackage: reg.AlternatePackage,
+                        PublishedAtUtc: reg.PublishedAtUtc,
+                        RepositoryUrl: reg.RepositoryUrl);
+                })
+                .ToList();
+
+            var healthResult = await healthAnalyzer
+                .AnalyzeAsync(healthQueries, cancellationToken)
+                .ConfigureAwait(false);
+            warnings.AddRange(healthResult.Warnings);
+
+            foreach (var (pkgKey, health) in healthResult.HealthByPackage)
+            {
+                healthByKey[pkgKey] = health;
+            }
+        }
+
         EmitProgress(
             request.AnalysisId,
             AnalysisStage.Changelogs,
@@ -447,7 +480,8 @@ public sealed class AnalysisJobRunner : BackgroundService
                 BreakingChanges: breakingChanges,
                 UsageLocations: usageLocations,
                 RepositoryUrl: reg.RepositoryUrl,
-                ReleaseNotesUrl: changelog?.ReleaseNotesUrl ?? reg.ReleaseNotesUrl));
+                ReleaseNotesUrl: changelog?.ReleaseNotesUrl ?? reg.ReleaseNotesUrl,
+                Health: healthByKey.GetValueOrDefault(dep.Id)));
         }
 
         var sortedPackages = packageResults

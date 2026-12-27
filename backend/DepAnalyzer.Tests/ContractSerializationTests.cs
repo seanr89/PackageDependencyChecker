@@ -77,7 +77,8 @@ public sealed class ContractSerializationTests
             (WarningCode.GitHubTransitiveSkipped, "GITHUB_TRANSITIVE_SKIPPED"),
             (WarningCode.UsageScanSkipped, "USAGE_SCAN_SKIPPED"),
             (WarningCode.UsageScanTruncated, "USAGE_SCAN_TRUNCATED"),
-            (WarningCode.InvalidManifestPart, "INVALID_MANIFEST_PART")
+            (WarningCode.InvalidManifestPart, "INVALID_MANIFEST_PART"),
+            (WarningCode.ScorecardUnavailable, "SCORECARD_UNAVAILABLE")
         });
 
         AssertEnumValues(new (ReportFormat Value, string Literal)[]
@@ -148,7 +149,16 @@ public sealed class ContractSerializationTests
                         new UsageLocation("src/Program.cs", 12, "using Newtonsoft.Json;")
                     ],
                     RepositoryUrl: "https://github.com/JamesNK/Newtonsoft.Json",
-                    ReleaseNotesUrl: "https://github.com/JamesNK/Newtonsoft.Json/releases")
+                    ReleaseNotesUrl: "https://github.com/JamesNK/Newtonsoft.Json/releases",
+                    Health: new PackageHealth(
+                        IsDeprecated: true,
+                        DeprecationMessage: "Use System.Text.Json for new projects.",
+                        AlternatePackage: "System.Text.Json",
+                        PublishedAtUtc: new DateTimeOffset(2023, 3, 8, 12, 0, 0, TimeSpan.Zero),
+                        IsStale: true,
+                        IsArchived: false,
+                        OpenSsfScore: 7.4,
+                        OpenSsfScorecardUrl: "https://scorecard.dev/viewer/?uri=github.com/JamesNK/Newtonsoft.Json"))
             ],
             Warnings:
             [
@@ -181,6 +191,20 @@ public sealed class ContractSerializationTests
         Assert.Equal("High", pkg.GetProperty("riskLevel").GetString());
         Assert.Equal("High", pkg.GetProperty("securityAdvisories")[0].GetProperty("severity").GetString());
 
+        var health = pkg.GetProperty("health");
+        Assert.True(health.GetProperty("isDeprecated").GetBoolean());
+        Assert.Equal("Use System.Text.Json for new projects.", health.GetProperty("deprecationMessage").GetString());
+        Assert.Equal("System.Text.Json", health.GetProperty("alternatePackage").GetString());
+        Assert.True(health.GetProperty("isStale").GetBoolean());
+        Assert.False(health.GetProperty("isArchived").GetBoolean());
+        Assert.Equal(7.4, health.GetProperty("openSsfScore").GetDouble());
+        Assert.Equal(
+            "https://scorecard.dev/viewer/?uri=github.com/JamesNK/Newtonsoft.Json",
+            health.GetProperty("openSsfScorecardUrl").GetString());
+        Assert.Equal(
+            new DateTimeOffset(2023, 3, 8, 12, 0, 0, TimeSpan.Zero),
+            health.GetProperty("publishedAtUtc").GetDateTimeOffset());
+
         var warning = root.GetProperty("warnings")[0];
         Assert.Equal("GITHUB_TRANSITIVE_SKIPPED", warning.GetProperty("code").GetString());
         Assert.Equal("changelogs", warning.GetProperty("stage").GetString());
@@ -192,6 +216,7 @@ public sealed class ContractSerializationTests
         Assert.Equal(1, roundTripped.Summary.RiskCounts[RiskLevel.High]);
         Assert.Equal(original.Packages[0].Id, roundTripped.Packages[0].Id);
         Assert.Equal(original.Packages[0].LatestCompatibleVersion, roundTripped.Packages[0].LatestCompatibleVersion);
+        Assert.Equal(original.Packages[0].Health, roundTripped.Packages[0].Health);
         Assert.Equal(original.Warnings[0], roundTripped.Warnings[0]);
     }
 

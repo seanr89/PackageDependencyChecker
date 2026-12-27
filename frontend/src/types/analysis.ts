@@ -24,7 +24,8 @@ export type WarningCode =
   | 'GITHUB_TRANSITIVE_SKIPPED'
   | 'USAGE_SCAN_SKIPPED'
   | 'USAGE_SCAN_TRUNCATED'
-  | 'INVALID_MANIFEST_PART';
+  | 'INVALID_MANIFEST_PART'
+  | 'SCORECARD_UNAVAILABLE';
 
 export interface AnalysisWarning {
   code: WarningCode;
@@ -110,6 +111,18 @@ export interface PackageAnalysisResult {
   usageLocations: UsageLocation[];
   repositoryUrl?: string;
   releaseNotesUrl?: string;
+  health?: PackageHealth | null;
+}
+
+export interface PackageHealth {
+  isDeprecated: boolean;
+  deprecationMessage?: string | null;
+  alternatePackage?: string | null;
+  publishedAtUtc?: string | null;
+  isStale: boolean;
+  isArchived?: boolean | null;
+  openSsfScore?: number | null;
+  openSsfScorecardUrl?: string | null;
 }
 
 export interface SecurityAdvisory {

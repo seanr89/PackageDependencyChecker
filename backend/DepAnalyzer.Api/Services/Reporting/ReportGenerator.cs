@@ -85,6 +85,14 @@ public sealed class ReportGenerator : IReportGenerator
         package.RiskLevel == RiskLevel.Low &&
         package.SemVerJump != SemVerJump.None;
 
+    private static bool HasNotableHealthSignals(PackageHealth? health) =>
+        health is not null &&
+        (health.IsDeprecated ||
+         health.IsArchived == true ||
+         health.IsStale ||
+         health.OpenSsfScore.HasValue ||
+         health.PublishedAtUtc.HasValue);
+
     private static int GetRiskCount(AnalysisSummary summary, RiskLevel riskLevel) =>
         summary.RiskCounts.TryGetValue(riskLevel, out var count) ? count : 0;
 
@@ -314,6 +322,50 @@ public sealed class ReportGenerator : IReportGenerator
                 links.Add($"[Release Notes]({releaseNotesUrl})");
             }
             sb.AppendLine($"- **Links:** {string.Join(" · ", links)}");
+        }
+
+        if (HasNotableHealthSignals(pkg.Health))
+        {
+            var health = pkg.Health!;
+            var healthParts = new List<string>();
+            if (health.IsDeprecated)
+            {
+                healthParts.Add("Deprecated");
+            }
+            if (health.IsArchived == true)
+            {
+                healthParts.Add("Archived on GitHub");
+            }
+            if (health.IsStale)
+            {
+                healthParts.Add("Stale");
+            }
+            if (health.OpenSsfScore.HasValue)
+            {
+                var safeScorecardUrl = GetSafeHttpUrl(health.OpenSsfScorecardUrl);
+                var scoreLabel = $"{health.OpenSsfScore.Value:0.0}/10";
+                healthParts.Add(safeScorecardUrl is not null
+                    ? $"OpenSSF Scorecard: [{scoreLabel}]({safeScorecardUrl})"
+                    : $"OpenSSF Scorecard: {scoreLabel}");
+            }
+            if (health.PublishedAtUtc.HasValue)
+            {
+                healthParts.Add($"Last Published: {health.PublishedAtUtc.Value:yyyy-MM-dd}");
+            }
+
+            if (healthParts.Count > 0)
+            {
+                sb.AppendLine($"- **Package Health:** {string.Join(" · ", healthParts)}");
+            }
+
+            if (health.IsDeprecated)
+            {
+                var notice = MdInline(health.DeprecationMessage ?? "This package is deprecated.");
+                var replacement = !string.IsNullOrWhiteSpace(health.AlternatePackage)
+                    ? $" (Suggested replacement: `{MdCode(health.AlternatePackage)}`)"
+                    : string.Empty;
+                sb.AppendLine($"- **Deprecation Notice:** {notice}{replacement}");
+            }
         }
 
         if (pkg.RiskFactors.Count > 0)
@@ -582,6 +634,25 @@ public sealed class ReportGenerator : IReportGenerator
         {
             sb.AppendLine($"            <span class=\"tag tag-breaking\">{pkg.BreakingChanges.Count} breaking</span>");
         }
+        if (pkg.Health is { } summaryHealth)
+        {
+            if (summaryHealth.IsDeprecated)
+            {
+                sb.AppendLine("            <span class=\"tag tag-deprecated\">Deprecated</span>");
+            }
+            if (summaryHealth.IsArchived == true)
+            {
+                sb.AppendLine("            <span class=\"tag tag-archived\">Archived</span>");
+            }
+            if (summaryHealth.IsStale)
+            {
+                sb.AppendLine("            <span class=\"tag tag-stale\">Stale</span>");
+            }
+            if (summaryHealth.OpenSsfScore.HasValue)
+            {
+                sb.AppendLine($"            <span class=\"tag tag-scorecard\">Scorecard {summaryHealth.OpenSsfScore.Value:0.0}/10</span>");
+            }
+        }
         sb.AppendLine("          </span>");
         sb.AppendLine("        </summary>");
 
@@ -610,6 +681,45 @@ public sealed class ReportGenerator : IReportGenerator
             sb.AppendLine($"            <a href=\"{H(safeReleaseNotesUrl)}\" target=\"_blank\" rel=\"noopener noreferrer\">Release Notes</a>");
         }
         sb.AppendLine("          </div>");
+
+        if (HasNotableHealthSignals(pkg.Health))
+        {
+            var health = pkg.Health!;
+            sb.AppendLine("          <div class=\"sub-block\">");
+            sb.AppendLine("            <h3>Package Health</h3>");
+            sb.AppendLine("            <ul>");
+            if (health.IsDeprecated)
+            {
+                var notice = H(health.DeprecationMessage ?? "This package is deprecated.");
+                var replacement = !string.IsNullOrWhiteSpace(health.AlternatePackage)
+                    ? $" <span class=\"muted\">(Suggested replacement: <code>{H(health.AlternatePackage)}</code>)</span>"
+                    : string.Empty;
+                sb.AppendLine($"              <li><span class=\"tag tag-deprecated\">Deprecated</span> {notice}{replacement}</li>");
+            }
+            if (health.IsArchived == true)
+            {
+                sb.AppendLine("              <li><span class=\"tag tag-archived\">Archived</span> Repository is archived on GitHub.</li>");
+            }
+            if (health.PublishedAtUtc.HasValue || health.IsStale)
+            {
+                var publishedText = health.PublishedAtUtc.HasValue
+                    ? $"Last published: <code>{H(health.PublishedAtUtc.Value.ToString("yyyy-MM-dd"))}</code>"
+                    : "Last publish date unknown";
+                var staleBadge = health.IsStale ? "<span class=\"tag tag-stale\">Stale</span> " : string.Empty;
+                sb.AppendLine($"              <li>{staleBadge}{publishedText}</li>");
+            }
+            if (health.OpenSsfScore.HasValue)
+            {
+                var scoreLabel = $"{health.OpenSsfScore.Value:0.0}/10";
+                var safeScorecardUrl = GetSafeHttpUrl(health.OpenSsfScorecardUrl);
+                var scoreHtml = safeScorecardUrl is not null
+                    ? $"<a href=\"{H(safeScorecardUrl)}\" target=\"_blank\" rel=\"noopener noreferrer\">{H(scoreLabel)}</a>"
+                    : H(scoreLabel);
+                sb.AppendLine($"              <li><strong>OpenSSF Scorecard:</strong> {scoreHtml}</li>");
+            }
+            sb.AppendLine("            </ul>");
+            sb.AppendLine("          </div>");
+        }
 
         if (pkg.RiskFactors.Count > 0)
         {
@@ -696,6 +806,7 @@ public sealed class ReportGenerator : IReportGenerator
         WarningCode.UsageScanSkipped => "USAGE_SCAN_SKIPPED",
         WarningCode.UsageScanTruncated => "USAGE_SCAN_TRUNCATED",
         WarningCode.InvalidManifestPart => "INVALID_MANIFEST_PART",
+        WarningCode.ScorecardUnavailable => "SCORECARD_UNAVAILABLE",
         _ => code.ToString()
     };
 
@@ -846,6 +957,10 @@ public sealed class ReportGenerator : IReportGenerator
         }
         .tag-cve { background: var(--critical-bg); color: var(--critical); font-weight: 600; }
         .tag-breaking { background: var(--high-bg); color: var(--high); font-weight: 600; }
+        .tag-deprecated { background: var(--critical-bg); color: var(--critical); font-weight: 600; }
+        .tag-archived { background: #e2e8f0; color: #334155; font-weight: 600; }
+        .tag-stale { background: var(--medium-bg); color: var(--medium); font-weight: 600; }
+        .tag-scorecard { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
         .badge {
           display: inline-block;
           font-size: 0.72rem;

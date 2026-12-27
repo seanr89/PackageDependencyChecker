@@ -26,7 +26,11 @@ public sealed record RegistryLookupResult(
     bool IsRuntimeCompatible,
     string? RepositoryUrl = null,
     string? ReleaseNotesUrl = null,
-    bool LookupFailed = false);
+    bool LookupFailed = false,
+    bool IsDeprecated = false,
+    string? DeprecationMessage = null,
+    string? AlternatePackage = null,
+    DateTimeOffset? PublishedAtUtc = null);
 
 public sealed record RegistryBatchResult(
     IReadOnlyDictionary<string, RegistryLookupResult> Results,

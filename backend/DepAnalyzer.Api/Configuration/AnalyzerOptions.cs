@@ -11,6 +11,10 @@ public sealed class AnalyzerOptions
     public int MaxFilesToScan { get; set; } = 5000;
     public long MaxFileSizeBytes { get; set; } = 1_048_576;
     public int MaxUsageLocationsPerPackage { get; set; } = 20;
+    public int StaleThresholdMonths { get; set; } = 24;
+    public bool EnableExternalHealthLookups { get; set; } = true;
+    public int HealthCacheTtlMinutes { get; set; } = 60;
+    public int MaxHealthLookups { get; set; } = 50;
     public string[] AllowedCorsOrigins { get; set; } = [];
     public string? FrontendDistPath { get; set; }
 }

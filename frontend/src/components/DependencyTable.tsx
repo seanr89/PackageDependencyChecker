@@ -28,12 +28,16 @@ import {
   ADVISORY_SEVERITY_STYLES,
   type CveSeverityBucket,
   filterPackages,
+  formatPublishedDate,
+  getHealthSortValue,
   getHighestAdvisorySeverity,
+  getScorecardBadgeStyle,
   getSecurityImpactSortValue,
   getSemVerJumpSortValue,
   getUsageFileCount,
   hasActiveFilters,
   hasCompatibleSteppingStone,
+  hasPackageHealthSignals,
   isQuickWin,
   RISK_LEVEL_STYLES,
   SEMVER_JUMP_STYLES,
@@ -48,11 +52,17 @@ export interface DependencyTableProps {
   upgradeableOnly: boolean;
   directOnly: boolean;
   hasCvesOnly: boolean;
+  deprecatedOnly?: boolean;
+  staleOnly?: boolean;
+  archivedOnly?: boolean;
   selectedPackageId: string | null;
   onSearchChange: (value: string) => void;
   onToggleUpgradeable: () => void;
   onToggleDirect: () => void;
   onToggleHasCves: () => void;
+  onToggleDeprecated?: () => void;
+  onToggleStale?: () => void;
+  onToggleArchived?: () => void;
   onSelectAllChip: () => void;
   onClearRiskFilter: () => void;
   onClearCveFilter: () => void;
@@ -88,11 +98,17 @@ export function DependencyTable({
   upgradeableOnly,
   directOnly,
   hasCvesOnly,
+  deprecatedOnly = false,
+  staleOnly = false,
+  archivedOnly = false,
   selectedPackageId,
   onSearchChange,
   onToggleUpgradeable,
   onToggleDirect,
   onToggleHasCves,
+  onToggleDeprecated,
+  onToggleStale,
+  onToggleArchived,
   onSelectAllChip,
   onClearRiskFilter,
   onClearCveFilter,
@@ -116,6 +132,9 @@ export function DependencyTable({
       upgradeableOnly,
       directOnly,
       hasCvesOnly,
+      deprecatedOnly,
+      staleOnly,
+      archivedOnly,
     }),
     [
       searchQuery,
@@ -125,6 +144,9 @@ export function DependencyTable({
       upgradeableOnly,
       directOnly,
       hasCvesOnly,
+      deprecatedOnly,
+      staleOnly,
+      archivedOnly,
     ],
   );
 
@@ -135,9 +157,13 @@ export function DependencyTable({
     [packages, filters],
   );
 
-  // Determine Usage Matches visibility from the full package list so columns do not flicker under filters.
+  // Determine optional column visibility from the full package list so columns do not flicker under filters.
   const showUsageColumn = useMemo(
     () => packages.some((pkg) => pkg.usageLocations.length > 0),
+    [packages],
+  );
+  const showHealthColumn = useMemo(
+    () => packages.some((pkg) => hasPackageHealthSignals(pkg)),
     [packages],
   );
 
@@ -307,6 +333,20 @@ export function DependencyTable({
                   </span>
                 )}
               </div>
+              {pkg.health?.isDeprecated && (
+                <p
+                  className="max-w-xs truncate text-[11px] font-medium text-rose-700"
+                  title={pkg.health.deprecationMessage ?? 'Deprecated package'}
+                >
+                  Deprecated: {pkg.health.deprecationMessage ?? 'This package is deprecated.'}
+                  {pkg.health.alternatePackage &&
+                  !(pkg.health.deprecationMessage ?? '')
+                    .toLowerCase()
+                    .includes(pkg.health.alternatePackage.toLowerCase())
+                    ? ` · Use ${pkg.health.alternatePackage}`
+                    : ''}
+                </p>
+              )}
             </div>
           );
         },
@@ -424,6 +464,60 @@ export function DependencyTable({
           );
         },
       }),
+      columnHelper.accessor((row) => getHealthSortValue(row), {
+        id: 'health',
+        header: 'Health',
+        cell: (info) => {
+          const pkg = info.row.original;
+          const health = pkg.health;
+          if (!health || !hasPackageHealthSignals(pkg)) {
+            return <span className="text-xs text-slate-400">—</span>;
+          }
+
+          const publishedLabel = formatPublishedDate(health.publishedAtUtc);
+
+          return (
+            <div className="flex flex-wrap items-center gap-1">
+              {health.isDeprecated && (
+                <span
+                  className="inline-flex items-center rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20"
+                  title={health.deprecationMessage ?? 'Deprecated package'}
+                >
+                  Deprecated
+                </span>
+              )}
+              {health.isArchived === true && (
+                <span
+                  className="inline-flex items-center rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-inset ring-slate-400/30"
+                  title="GitHub repository is archived"
+                >
+                  Archived
+                </span>
+              )}
+              {health.isStale && (
+                <span
+                  className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20"
+                  title={
+                    publishedLabel
+                      ? `Last published ${publishedLabel}`
+                      : 'Package has not published a release recently'
+                  }
+                >
+                  Stale
+                </span>
+              )}
+              {health.openSsfScore !== null && health.openSsfScore !== undefined && (
+                <span
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-inset ${getScorecardBadgeStyle(health.openSsfScore)}`}
+                  title={`OpenSSF Scorecard: ${health.openSsfScore.toFixed(1)}/10`}
+                >
+                  Scorecard {health.openSsfScore.toFixed(1)}/10
+                </span>
+              )}
+            </div>
+          );
+        },
+      }),
       columnHelper.accessor((row) => getUsageFileCount(row), {
         id: 'usageMatches',
         header: 'Usage Matches',
@@ -515,6 +609,7 @@ export function DependencyTable({
       columnVisibility: {
         isDirect: false,
         usageMatches: showUsageColumn,
+        health: showHealthColumn,
         select: showUpdateControls,
         actions: showUpdateControls,
       },
@@ -616,6 +711,51 @@ export function DependencyTable({
             >
               Has CVEs
             </button>
+
+            {onToggleDeprecated && (
+              <button
+                type="button"
+                onClick={onToggleDeprecated}
+                aria-pressed={deprecatedOnly}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 ${
+                  deprecatedOnly
+                    ? 'border-rose-600 bg-rose-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Deprecated
+              </button>
+            )}
+
+            {onToggleStale && (
+              <button
+                type="button"
+                onClick={onToggleStale}
+                aria-pressed={staleOnly}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                  staleOnly
+                    ? 'border-amber-600 bg-amber-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Stale
+              </button>
+            )}
+
+            {onToggleArchived && (
+              <button
+                type="button"
+                onClick={onToggleArchived}
+                aria-pressed={archivedOnly}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 ${
+                  archivedOnly
+                    ? 'border-slate-700 bg-slate-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Archived
+              </button>
+            )}
           </div>
         </div>
 

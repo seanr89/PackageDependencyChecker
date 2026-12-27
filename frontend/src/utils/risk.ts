@@ -25,6 +25,9 @@ export interface DashboardFilters {
   upgradeableOnly: boolean;
   directOnly: boolean;
   hasCvesOnly: boolean;
+  deprecatedOnly?: boolean;
+  staleOnly?: boolean;
+  archivedOnly?: boolean;
 }
 
 const ADVISORY_SEVERITY_RANK: Record<AdvisorySeverity, number> = {
@@ -118,6 +121,74 @@ export function getUsageFileCount(pkg: PackageAnalysisResult): number {
   return new Set(pkg.usageLocations.map((loc) => loc.filePath)).size;
 }
 
+export function isPackageDeprecated(pkg: PackageAnalysisResult): boolean {
+  return Boolean(pkg.health?.isDeprecated);
+}
+
+export function isPackageStale(pkg: PackageAnalysisResult): boolean {
+  return Boolean(pkg.health?.isStale);
+}
+
+export function isPackageArchived(pkg: PackageAnalysisResult): boolean {
+  return pkg.health?.isArchived === true;
+}
+
+export function hasPackageHealthSignals(pkg: PackageAnalysisResult): boolean {
+  const health = pkg.health;
+  if (!health) {
+    return false;
+  }
+  return Boolean(
+    health.isDeprecated ||
+      health.isArchived === true ||
+      health.isStale ||
+      (health.openSsfScore !== null && health.openSsfScore !== undefined),
+  );
+}
+
+export function getHealthSortValue(pkg: PackageAnalysisResult): number {
+  const health = pkg.health;
+  if (!health) {
+    return 0;
+  }
+
+  let value = 0;
+  if (health.isDeprecated) {
+    value += 400;
+  }
+  if (health.isArchived === true) {
+    value += 200;
+  }
+  if (health.isStale) {
+    value += 100;
+  }
+  if (health.openSsfScore !== null && health.openSsfScore !== undefined) {
+    value += Math.max(0, Math.round((10 - health.openSsfScore) * 5));
+  }
+  return value;
+}
+
+export function getScorecardBadgeStyle(score: number): string {
+  if (score >= 7) {
+    return 'bg-emerald-50 text-emerald-700 ring-emerald-600/20';
+  }
+  if (score >= 4) {
+    return 'bg-amber-50 text-amber-800 ring-amber-600/20';
+  }
+  return 'bg-rose-50 text-rose-700 ring-rose-600/20';
+}
+
+export function formatPublishedDate(iso?: string | null): string | null {
+  if (!iso) {
+    return null;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return date.toISOString().slice(0, 10);
+}
+
 /**
  * Returns true if any dashboard filter is currently narrowing results.
  */
@@ -129,7 +200,10 @@ export function hasActiveFilters(filters: DashboardFilters): boolean {
     filters.quickWinsOnly ||
     filters.upgradeableOnly ||
     filters.directOnly ||
-    filters.hasCvesOnly
+    filters.hasCvesOnly ||
+    Boolean(filters.deprecatedOnly) ||
+    Boolean(filters.staleOnly) ||
+    Boolean(filters.archivedOnly)
   );
 }
 
@@ -165,6 +239,15 @@ export function filterPackages(
       return false;
     }
     if (filters.hasCvesOnly && pkg.securityAdvisories.length === 0) {
+      return false;
+    }
+    if (filters.deprecatedOnly && !isPackageDeprecated(pkg)) {
+      return false;
+    }
+    if (filters.staleOnly && !isPackageStale(pkg)) {
+      return false;
+    }
+    if (filters.archivedOnly && !isPackageArchived(pkg)) {
       return false;
     }
     return true;

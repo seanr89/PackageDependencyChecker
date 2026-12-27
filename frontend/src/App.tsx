@@ -65,6 +65,9 @@ export function App() {
   const [upgradeableOnly, setUpgradeableOnly] = useState(false);
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
+  const [deprecatedOnly, setDeprecatedOnly] = useState(false);
+  const [staleOnly, setStaleOnly] = useState(false);
+  const [archivedOnly, setArchivedOnly] = useState(false);
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const [updatingPackageIds, setUpdatingPackageIds] = useState<Set<string>>(() => new Set());
   const [updateFeedback, setUpdateFeedback] = useState<UpdateFeedback | null>(null);
@@ -87,6 +90,9 @@ export function App() {
     setUpgradeableOnly(false);
     setDirectOnly(false);
     setHasCvesOnly(false);
+    setDeprecatedOnly(false);
+    setStaleOnly(false);
+    setArchivedOnly(false);
     setSelectedPackageId(null);
     setUpdatingPackageIds(new Set());
     setUpdateFeedback(null);
@@ -189,6 +195,9 @@ export function App() {
     setUpgradeableOnly(false);
     setDirectOnly(false);
     setHasCvesOnly(false);
+    setDeprecatedOnly(false);
+    setStaleOnly(false);
+    setArchivedOnly(false);
   };
 
   const handleSelectPackage = (pkg: PackageAnalysisResult) => {
@@ -452,11 +461,17 @@ export function App() {
               upgradeableOnly={upgradeableOnly}
               directOnly={directOnly}
               hasCvesOnly={hasCvesOnly}
+              deprecatedOnly={deprecatedOnly}
+              staleOnly={staleOnly}
+              archivedOnly={archivedOnly}
               selectedPackageId={selectedPackageId}
               onSearchChange={setSearchQuery}
               onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
               onToggleDirect={() => setDirectOnly((prev) => !prev)}
               onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
+              onToggleDeprecated={() => setDeprecatedOnly((prev) => !prev)}
+              onToggleStale={() => setStaleOnly((prev) => !prev)}
+              onToggleArchived={() => setArchivedOnly((prev) => !prev)}
               onSelectAllChip={handleClearAllFilters}
               onClearRiskFilter={() => setRiskTierFilter(null)}
               onClearCveFilter={() => setCveSeverityFilter(null)}

@@ -333,4 +333,61 @@ describe('PackageDetailDrawer', () => {
 
     expect(screen.queryByTestId('manual-upgrade-command')).not.toBeInTheDocument();
   });
+
+  it('displays package health details, deprecation banner, and safe Scorecard link', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          health: {
+            isDeprecated: true,
+            deprecationMessage: 'No longer maintained.',
+            alternatePackage: 'undici',
+            publishedAtUtc: '2021-05-01T00:00:00Z',
+            isStale: true,
+            isArchived: true,
+            openSsfScore: 4.5,
+            openSsfScorecardUrl: 'https://scorecard.dev/viewer/?uri=github.com/axios/axios',
+          },
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const deprecationBanner = screen.getByRole('status', { name: 'Deprecation notice' });
+    expect(deprecationBanner).toHaveTextContent('No longer maintained.');
+    expect(deprecationBanner).toHaveTextContent('undici');
+
+    const healthHeading = screen.getByRole('heading', { name: 'Package Health' });
+    expect(healthHeading).toBeInTheDocument();
+    expect(screen.getByText('2021-05-01')).toBeInTheDocument();
+    expect(screen.getAllByText(/Archived on GitHub/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('4.5 / 10')).toBeInTheDocument();
+
+    const scorecardLink = screen.getByRole('link', { name: /View Scorecard/i });
+    expect(scorecardLink).toHaveAttribute(
+      'href',
+      'https://scorecard.dev/viewer/?uri=github.com/axios/axios',
+    );
+    expect(scorecardLink).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('filters out unsafe javascript: OpenSSF Scorecard URLs', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          health: {
+            isDeprecated: false,
+            isStale: false,
+            isArchived: false,
+            openSsfScore: 7.0,
+            openSsfScorecardUrl: 'javascript:alert(1)',
+          },
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('7.0 / 10')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /View Scorecard/i })).not.toBeInTheDocument();
+  });
 });

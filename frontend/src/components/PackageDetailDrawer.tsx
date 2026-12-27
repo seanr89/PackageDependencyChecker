@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   ArrowUpCircle,
@@ -19,6 +20,8 @@ import {
 import type { PackageAnalysisResult } from '../types/analysis';
 import {
   ADVISORY_SEVERITY_STYLES,
+  formatPublishedDate,
+  getScorecardBadgeStyle,
   hasCompatibleSteppingStone,
   RISK_LEVEL_STYLES,
   SEMVER_JUMP_STYLES,
@@ -186,6 +189,17 @@ export function PackageDetailDrawer({
   const targetVersion = pkg.latestCompatibleVersion ?? pkg.latestVersion;
   const isUpdatable = pkg.semVerJump !== 'None' && pkg.currentVersion !== targetVersion;
   const manualUpgrade = getManualUpgradeCommand(pkg, primaryManifestFile);
+  const health = pkg.health;
+  const publishedDate = formatPublishedDate(health?.publishedAtUtc);
+  const safeScorecardUrl = getSafeExternalUrl(health?.openSsfScorecardUrl ?? undefined);
+  const hasHealthSection = Boolean(
+    health &&
+      (health.isDeprecated ||
+        (health.isArchived !== null && health.isArchived !== undefined) ||
+        health.isStale ||
+        publishedDate ||
+        (health.openSsfScore !== null && health.openSsfScore !== undefined)),
+  );
 
   return (
     <div
@@ -240,6 +254,21 @@ export function PackageDetailDrawer({
                 <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium capitalize text-slate-700 ring-1 ring-inset ring-slate-500/20">
                   {pkg.scope}
                 </span>
+                {health?.isDeprecated && (
+                  <span className="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20">
+                    Deprecated
+                  </span>
+                )}
+                {health?.isArchived === true && (
+                  <span className="inline-flex items-center rounded-md bg-slate-200 px-2 py-0.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-400/30">
+                    Archived
+                  </span>
+                )}
+                {health?.isStale && (
+                  <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                    Stale
+                  </span>
+                )}
               </div>
 
               <h2
@@ -280,6 +309,28 @@ export function PackageDetailDrawer({
                     supports your current target runtime (latest is{' '}
                     <span className="font-mono">{pkg.latestVersion}</span>).
                   </span>
+                </div>
+              )}
+
+              {health?.isDeprecated && (
+                <div
+                  role="status"
+                  aria-label="Deprecation notice"
+                  className="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold">Package deprecated</p>
+                    <p className="leading-relaxed">
+                      {health.deprecationMessage ?? 'This package has been deprecated by its publisher.'}
+                    </p>
+                    {health.alternatePackage && (
+                      <p>
+                        Suggested replacement:{' '}
+                        <span className="font-mono font-semibold">{health.alternatePackage}</span>
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -441,6 +492,108 @@ export function PackageDetailDrawer({
               </p>
             )}
           </section>
+
+          {/* Package Health */}
+          {hasHealthSection && health && (
+            <section aria-labelledby={`${titleId}-health`}>
+              <div className="mb-3 flex items-center gap-2">
+                <Activity className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                <h3
+                  id={`${titleId}-health`}
+                  className="text-sm font-semibold text-slate-900"
+                >
+                  Package Health
+                </h3>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-sm text-slate-700">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {health.isDeprecated && (
+                    <span className="inline-flex items-center rounded-full bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20">
+                      Deprecated
+                    </span>
+                  )}
+                  {health.isArchived === true && (
+                    <span className="inline-flex items-center rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-400/30">
+                      Archived on GitHub
+                    </span>
+                  )}
+                  {health.isStale && (
+                    <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                      Stale
+                    </span>
+                  )}
+                  {!health.isDeprecated && health.isArchived !== true && !health.isStale && (
+                    <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                      Active
+                    </span>
+                  )}
+                </div>
+
+                {health.isDeprecated && (
+                  <p className="leading-relaxed text-rose-900">
+                    {health.deprecationMessage ?? 'This package has been deprecated by its publisher.'}
+                    {health.alternatePackage && (
+                      <>
+                        {' '}
+                        Suggested replacement:{' '}
+                        <span className="font-mono font-semibold">{health.alternatePackage}</span>
+                      </>
+                    )}
+                  </p>
+                )}
+
+                <dl className="grid gap-2 text-xs sm:grid-cols-2">
+                  {publishedDate && (
+                    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                      <dt className="font-medium text-slate-500">Last published</dt>
+                      <dd className="mt-0.5 font-mono font-semibold text-slate-900">
+                        {publishedDate}
+                        {health.isStale ? (
+                          <span className="ml-1.5 font-sans font-medium text-amber-700">
+                            (stale)
+                          </span>
+                        ) : null}
+                      </dd>
+                    </div>
+                  )}
+
+                  {health.isArchived !== null && health.isArchived !== undefined && (
+                    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+                      <dt className="font-medium text-slate-500">Repository status</dt>
+                      <dd className="mt-0.5 font-semibold text-slate-900">
+                        {health.isArchived ? 'Archived on GitHub' : 'Active (not archived)'}
+                      </dd>
+                    </div>
+                  )}
+
+                  {health.openSsfScore !== null && health.openSsfScore !== undefined && (
+                    <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 sm:col-span-2">
+                      <dt className="font-medium text-slate-500">OpenSSF Scorecard</dt>
+                      <dd className="mt-1 flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ring-1 ring-inset ${getScorecardBadgeStyle(health.openSsfScore)}`}
+                        >
+                          {health.openSsfScore.toFixed(1)} / 10
+                        </span>
+                        {safeScorecardUrl && (
+                          <a
+                            href={safeScorecardUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          >
+                            View Scorecard
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
+            </section>
+          )}
 
           {/* Breaking Changes */}
           <section aria-labelledby={`${titleId}-breaking`}>

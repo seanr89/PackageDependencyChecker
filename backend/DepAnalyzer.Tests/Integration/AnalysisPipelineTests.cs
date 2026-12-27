@@ -5,6 +5,7 @@ using System.Text.Json;
 using DepAnalyzer.Api.Models;
 using DepAnalyzer.Api.Services.Advisories;
 using DepAnalyzer.Api.Services.Changelogs;
+using DepAnalyzer.Api.Services.Health;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
 using DepAnalyzer.Api.Services.RepoScanner;
@@ -562,7 +563,8 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         IAdvisoryClient advisoryClient,
         IChangelogAnalyzer changelogAnalyzer,
         IRepoDiscoveryService? repoDiscoveryService = null,
-        IUsageScanner? usageScanner = null)
+        IUsageScanner? usageScanner = null,
+        IPackageHealthAnalyzer? healthAnalyzer = null)
     {
         return _baseFactory.WithWebHostBuilder(builder =>
         {
@@ -571,12 +573,15 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
                 services.RemoveAll<IRegistryClient>();
                 services.RemoveAll<IAdvisoryClient>();
                 services.RemoveAll<IChangelogAnalyzer>();
+                services.RemoveAll<IPackageHealthAnalyzer>();
                 services.RemoveAll<IRepoDiscoveryService>();
                 services.RemoveAll<IUsageScanner>();
 
                 services.AddSingleton(registryClient);
                 services.AddSingleton(advisoryClient);
                 services.AddSingleton(changelogAnalyzer);
+                services.AddSingleton<IPackageHealthAnalyzer>(
+                    healthAnalyzer ?? new FakePackageHealthAnalyzer());
 
                 if (repoDiscoveryService is not null)
                 {
@@ -749,6 +754,99 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
             }
 
             return Task.FromResult(loaded);
+        }
+    }
+
+    [Fact]
+    public async Task Upload_PopulatesPackageHealthSignals_InAnalysisResponse()
+    {
+        var published = new DateTimeOffset(2021, 1, 10, 0, 0, 0, TimeSpan.Zero);
+        using var factory = CreateFactoryWithFakes(
+            registryClient: new FakeRegistryClient(
+                Ecosystem.Npm,
+                queries => new RegistryBatchResult(
+                    queries.ToDictionary(
+                        q => q.PackageKey,
+                        q => q.Name == "lodash"
+                            ? new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: "4.17.21",
+                                LatestCompatibleVersion: "4.17.21",
+                                IsRuntimeCompatible: true,
+                                RepositoryUrl: "https://github.com/lodash/lodash",
+                                IsDeprecated: true,
+                                DeprecationMessage: "Deprecated test notice",
+                                PublishedAtUtc: published)
+                            : new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: q.CurrentVersion,
+                                LatestCompatibleVersion: q.CurrentVersion,
+                                IsRuntimeCompatible: true)),
+                    [])),
+            advisoryClient: new FakeAdvisoryClient(_ => new AdvisoryLookupResult(
+                new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(), 0, [])),
+            changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                new Dictionary<string, PackageChangelogResult>(), [])),
+            healthAnalyzer: new FakePackageHealthAnalyzer(queries =>
+                new PackageHealthAnalysisResult(
+                    queries.ToDictionary(
+                        q => q.PackageKey,
+                        q => new PackageHealth(
+                            IsDeprecated: q.IsDeprecated,
+                            DeprecationMessage: q.DeprecationMessage,
+                            PublishedAtUtc: q.PublishedAtUtc,
+                            IsStale: q.Name == "lodash",
+                            IsArchived: q.Name == "lodash",
+                            OpenSsfScore: q.Name == "lodash" ? 5.2 : null,
+                            OpenSsfScorecardUrl: q.Name == "lodash"
+                                ? "https://scorecard.dev/viewer/?uri=github.com/lodash/lodash"
+                                : null)),
+                    [])));
+
+        using var client = factory.CreateClient();
+        using var form = CreateMultipartForm(
+            ("package.json", SamplePackageJson),
+            ("package-lock.json", SamplePackageLockJson));
+
+        using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+        var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+        await WaitForCompletionAsync(client, accepted.ResultUrl);
+        using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+        var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+        var lodash = Assert.Single(analysis.Packages, p => p.Name == "lodash");
+        Assert.NotNull(lodash.Health);
+        Assert.True(lodash.Health.IsDeprecated);
+        Assert.Equal("Deprecated test notice", lodash.Health.DeprecationMessage);
+        Assert.True(lodash.Health.IsStale);
+        Assert.True(lodash.Health.IsArchived);
+        Assert.Equal(5.2, lodash.Health.OpenSsfScore);
+        Assert.Equal(published, lodash.Health.PublishedAtUtc);
+    }
+
+    private sealed class FakePackageHealthAnalyzer(
+        Func<IReadOnlyCollection<PackageHealthQuery>, PackageHealthAnalysisResult>? handler = null) : IPackageHealthAnalyzer
+    {
+        public Task<PackageHealthAnalysisResult> AnalyzeAsync(
+            IReadOnlyCollection<PackageHealthQuery> packages,
+            CancellationToken cancellationToken = default)
+        {
+            if (handler is not null)
+            {
+                return Task.FromResult(handler(packages));
+            }
+
+            var map = packages.ToDictionary(
+                p => p.PackageKey,
+                p => new PackageHealth(
+                    IsDeprecated: p.IsDeprecated,
+                    DeprecationMessage: p.DeprecationMessage,
+                    AlternatePackage: p.AlternatePackage,
+                    PublishedAtUtc: p.PublishedAtUtc),
+                StringComparer.Ordinal);
+            return Task.FromResult(new PackageHealthAnalysisResult(map, []));
         }
     }
 

@@ -14,6 +14,7 @@ Releases are automatically tagged on merges to `main` via [`.github/workflows/se
 ## [Unreleased]
 
 ### Added
+- Package health signals across npm and NuGet scans: deprecation notices (with replacement guidance), configurable staleness detection (`StaleThresholdMonths`, default 24 months), GitHub repository archive status, and OpenSSF Scorecard scores with caching and graceful degradation (`SCORECARD_UNAVAILABLE`). Surfaced in `DependencyTable` (with `Deprecated`, `Stale`, and `Archived` filter chips), `PackageDetailDrawer`, and Markdown/HTML/JSON report exports (#42).
 - Copyable manual CLI upgrade command bar (`npm`, `NuGet`, and `Docker`) alongside the **Update to `<version>`** action in `PackageDetailDrawer`, including clipboard copy feedback, shell quoting, and contextual notes for transitive and Dockerfile updates (#31).
 - Dockerfile vulnerability scanning (`Dockerfile`, `Dockerfile.*`, `*.Dockerfile`) across Mode A upload and Mode B repository discovery, including multi-stage `ARG` resolution, Docker Hub / MCR tag checks, pinned OS package OSV lookups, hardening checks (root user, `:latest`/unpinned tags, EOL images, `curl | sh`, remote `ADD`, redacted hardcoded secrets), and base image tag updates (#29).
 

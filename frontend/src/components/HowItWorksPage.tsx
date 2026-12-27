@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowLeft,
   BookOpen,
   Code2,
@@ -312,6 +313,23 @@ export function HowItWorksPage({ onBack, backLabel = 'Back' }: HowItWorksPagePro
               when it has at least one known security advisory, an available upgrade, and a{' '}
               <span className="font-semibold">Low</span> upgrade risk level. Up-to-date
               packages with no fix available are excluded.
+            </p>
+          </section>
+
+          <section
+            aria-labelledby="package-health-heading"
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+          >
+            <div className="flex items-center gap-2 text-slate-900">
+              <Activity className="h-4 w-4 text-blue-600" aria-hidden="true" />
+              <h3 id="package-health-heading" className="text-sm font-semibold">
+                Package Health Signals
+              </h3>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Deprecation notices, staleness, GitHub archived status, and OpenSSF Scorecard
+              scores are surfaced separately from Upgrade Risk so you can tell when to
+              replace a package instead of upgrading it.
             </p>
           </section>
         </div>
