@@ -440,6 +440,86 @@ public sealed class NpmRegistryClientTests
         Assert.Equal(0, callCount);
     }
 
+    [Fact]
+    public async Task LookupAsync_ExtractsDeprecatedNoticeAndModifiedDateFromAbbreviatedMetadata_WithoutExtraRequest()
+    {
+        var callCount = 0;
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            Interlocked.Increment(ref callCount);
+            return Task.FromResult(CreateJsonResponse("""
+                {
+                  "name": "request",
+                  "modified": "2020-02-11T16:40:00.000Z",
+                  "dist-tags": { "latest": "2.88.2" },
+                  "repository": { "url": "https://github.com/request/request" },
+                  "versions": {
+                    "2.88.0": { "deprecated": "Use undici instead." },
+                    "2.88.2": { "deprecated": "request has been deprecated, see https://github.com/request/request/issues/3142" }
+                  }
+                }
+                """));
+        });
+
+        var client = CreateClient(handler);
+        var query = new RegistryLookupQuery("npm:request@2.88.0", "request", Ecosystem.Npm, "2.88.0");
+
+        var batch = await client.LookupAsync([query]);
+        var result = batch.Results[query.PackageKey];
+
+        Assert.Equal(1, callCount);
+        Assert.True(result.IsDeprecated);
+        Assert.Equal("request has been deprecated, see https://github.com/request/request/issues/3142", result.DeprecationMessage);
+        Assert.Equal(new DateTimeOffset(2020, 2, 11, 16, 40, 0, TimeSpan.Zero), result.PublishedAtUtc);
+    }
+
+    [Fact]
+    public async Task LookupAsync_FallsBackToCurrentVersionDeprecation_AndExtractsTimeFromFullMetadata()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            if (req.Headers.Accept.ToString().Contains(AbbreviatedMediaType, StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(CreateJsonResponse("""
+                    {
+                      "name": "old-lib",
+                      "dist-tags": { "latest": "2.0.0" },
+                      "versions": {
+                        "1.0.0": { "deprecated": "1.x is deprecated" },
+                        "2.0.0": {}
+                      }
+                    }
+                    """));
+            }
+
+            return Task.FromResult(CreateJsonResponse("""
+                {
+                  "name": "old-lib",
+                  "repository": "github:example/old-lib",
+                  "time": {
+                    "created": "2018-01-01T00:00:00.000Z",
+                    "modified": "2025-01-01T00:00:00.000Z",
+                    "2.0.0": "2024-06-15T10:30:00.000Z"
+                  },
+                  "versions": {
+                    "1.0.0": { "deprecated": "1.x is deprecated" },
+                    "2.0.0": {}
+                  }
+                }
+                """));
+        });
+
+        var client = CreateClient(handler);
+        var query = new RegistryLookupQuery("npm:old-lib@1.0.0", "old-lib", Ecosystem.Npm, "1.0.0");
+
+        var batch = await client.LookupAsync([query]);
+        var result = batch.Results[query.PackageKey];
+
+        Assert.True(result.IsDeprecated);
+        Assert.Equal("1.x is deprecated", result.DeprecationMessage);
+        Assert.Equal(new DateTimeOffset(2024, 6, 15, 10, 30, 0, TimeSpan.Zero), result.PublishedAtUtc);
+    }
+
     private static NpmRegistryClient CreateClient(
         HttpMessageHandler handler,
         int maxConcurrency = 8,

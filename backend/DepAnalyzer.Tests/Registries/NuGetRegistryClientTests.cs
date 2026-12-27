@@ -592,6 +592,106 @@ public sealed class NuGetRegistryClientTests
         Assert.InRange(maxObserved, 1, 2);
     }
 
+    [Fact]
+    public async Task LookupAsync_ExtractsDeprecationMessageAlternatePackageAndPublishedDate()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("v3-flatcontainer", StringComparison.Ordinal))
+            {
+                return Task.FromResult(CreateJsonResponse("""{ "versions": ["1.0.0", "2.0.0"] }"""));
+            }
+
+            return Task.FromResult(CreateJsonResponse("""
+                {
+                  "items": [
+                    {
+                      "lower": "1.0.0",
+                      "upper": "2.0.0",
+                      "items": [
+                        {
+                          "catalogEntry": {
+                            "version": "1.0.0",
+                            "published": "1900-01-01T00:00:00+00:00"
+                          }
+                        },
+                        {
+                          "catalogEntry": {
+                            "version": "2.0.0",
+                            "published": "2022-05-20T08:15:00+00:00",
+                            "deprecation": {
+                              "reasons": ["Legacy"],
+                              "message": "Package is retired.",
+                              "alternatePackage": { "id": "Modern.Package" }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """));
+        });
+
+        var client = CreateClient(handler);
+        var query = new RegistryLookupQuery("nuget:retired.pkg@1.0.0", "Retired.Pkg", Ecosystem.NuGet, "1.0.0");
+
+        var batch = await client.LookupAsync([query]);
+        var result = batch.Results[query.PackageKey];
+
+        Assert.True(result.IsDeprecated);
+        Assert.Equal("Package is retired.", result.DeprecationMessage);
+        Assert.Equal("Modern.Package", result.AlternatePackage);
+        Assert.Equal(new DateTimeOffset(2022, 5, 20, 8, 15, 0, TimeSpan.Zero), result.PublishedAtUtc);
+    }
+
+    [Fact]
+    public async Task LookupAsync_UsesReasonsFallbackWhenDeprecationMessageMissing_AndIgnoresSentinelPublishedDate()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.Contains("v3-flatcontainer", StringComparison.Ordinal))
+            {
+                return Task.FromResult(CreateJsonResponse("""{ "versions": ["1.0.0"] }"""));
+            }
+
+            return Task.FromResult(CreateJsonResponse("""
+                {
+                  "items": [
+                    {
+                      "lower": "1.0.0",
+                      "upper": "1.0.0",
+                      "items": [
+                        {
+                          "catalogEntry": {
+                            "version": "1.0.0",
+                            "published": "1900-01-01T00:00:00+00:00",
+                            "deprecation": {
+                              "reasons": ["CriticalBugs", "Legacy"]
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """));
+        });
+
+        var client = CreateClient(handler);
+        var query = new RegistryLookupQuery("nuget:sentinel.pkg@1.0.0", "Sentinel.Pkg", Ecosystem.NuGet, "1.0.0");
+
+        var batch = await client.LookupAsync([query]);
+        var result = batch.Results[query.PackageKey];
+
+        Assert.True(result.IsDeprecated);
+        Assert.Equal("Deprecated (CriticalBugs, Legacy).", result.DeprecationMessage);
+        Assert.Null(result.AlternatePackage);
+        Assert.Null(result.PublishedAtUtc);
+    }
+
     private static NuGetRegistryClient CreateClient(
         HttpMessageHandler handler,
         int maxConcurrency = 8,

@@ -215,6 +215,94 @@ public sealed class ReportGeneratorTests : IClassFixture<WebApplicationFactory<P
         Assert.Empty(parsed.Packages[0].UsageLocations);
     }
 
+    [Fact]
+    public void Generate_WithPackageHealthSignals_IncludesHealthDetailsAndEscapesUntrustedContent()
+    {
+        var analysis = new AnalysisResponse(
+            AnalysisId: "scan-health-001",
+            GeneratedAtUtc: new DateTimeOffset(2026, 5, 1, 12, 0, 0, TimeSpan.Zero),
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "HealthApp",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(
+                TotalPackages: 1,
+                UpgradeablePackages: 1,
+                RiskCounts: new Dictionary<RiskLevel, int>
+                {
+                    [RiskLevel.Critical] = 0,
+                    [RiskLevel.High] = 0,
+                    [RiskLevel.Medium] = 0,
+                    [RiskLevel.Low] = 1
+                },
+                TotalCvesFixedByUpgrades: 0),
+            Packages:
+            [
+                new PackageAnalysisResult(
+                    Id: "npm:legacy-lib@1.0.0",
+                    Name: "legacy-lib",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "1.0.0",
+                    LatestVersion: "1.0.1",
+                    LatestCompatibleVersion: "1.0.1",
+                    SemVerJump: SemVerJump.Patch,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["HealthApp", "legacy-lib"],
+                    RiskLevel: RiskLevel.Low,
+                    RiskScore: 20,
+                    RiskFactors: ["Patch jump (+5)", "Direct runtime (+15)"],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: [],
+                    Health: new PackageHealth(
+                        IsDeprecated: true,
+                        DeprecationMessage: "Use <script>alert(1)</script> modern-lib",
+                        AlternatePackage: "<b>modern-lib</b>",
+                        PublishedAtUtc: new DateTimeOffset(2022, 1, 15, 0, 0, 0, TimeSpan.Zero),
+                        IsStale: true,
+                        IsArchived: true,
+                        OpenSsfScore: 3.4,
+                        OpenSsfScorecardUrl: "javascript:alert(2)"))
+            ],
+            Warnings:
+            [
+                new AnalysisWarning(
+                    WarningCode.ScorecardUnavailable,
+                    AnalysisStage.Changelogs,
+                    "Scorecard temporarily unavailable.")
+            ]);
+
+        var md = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Markdown).Content);
+        Assert.Contains("Package Health:", md);
+        Assert.Contains("Deprecated", md);
+        Assert.Contains("Archived on GitHub", md);
+        Assert.Contains("Stale", md);
+        Assert.Contains("OpenSSF Scorecard: 3.4/10", md);
+        Assert.DoesNotContain("javascript:alert(2)", md);
+        Assert.Contains("Last Published: 2022-01-15", md);
+        Assert.Contains("SCORECARD_UNAVAILABLE", md);
+
+        var html = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Html).Content);
+        Assert.Contains("tag-deprecated", html);
+        Assert.Contains("tag-archived", html);
+        Assert.Contains("tag-stale", html);
+        Assert.Contains("Scorecard 3.4/10", html);
+        Assert.Contains("<h3>Package Health</h3>", html);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", html);
+        Assert.Contains("&lt;b&gt;modern-lib&lt;/b&gt;", html);
+        Assert.DoesNotContain("<script>alert(1)</script>", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("javascript:alert(2)", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SCORECARD_UNAVAILABLE", html);
+
+        var json = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Json).Content);
+        using var doc = JsonDocument.Parse(json);
+        var health = doc.RootElement.GetProperty("packages")[0].GetProperty("health");
+        Assert.True(health.GetProperty("isDeprecated").GetBoolean());
+        Assert.True(health.GetProperty("isArchived").GetBoolean());
+        Assert.True(health.GetProperty("isStale").GetBoolean());
+        Assert.Equal(3.4, health.GetProperty("openSsfScore").GetDouble());
+    }
+
     [Theory]
     [InlineData(RiskLevel.Critical, new[] { "react-router" })]
     [InlineData(RiskLevel.High, new[] { "react-router", "axios" })]

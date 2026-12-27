@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -167,11 +168,8 @@ public sealed class NpmRegistryClient : IRegistryClient
                 var fullJson = await SendGetAsync(client, url, FullAcceptHeader, cancellationToken)
                     .ConfigureAwait(false);
 
-                var fullRepoUrl = ExtractRepositoryUrlFromDocument(fullJson, parsed.DistTagLatest);
-                if (!string.IsNullOrWhiteSpace(fullRepoUrl))
-                {
-                    parsed = parsed with { RepositoryUrl = fullRepoUrl };
-                }
+                var fullParsed = ParseNpmMetadata(fullJson);
+                parsed = MergeMetadata(parsed, fullParsed);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -227,28 +225,127 @@ public sealed class NpmRegistryClient : IRegistryClient
                 }
 
                 string? enginesNode = null;
-                if (prop.Value.ValueKind == JsonValueKind.Object &&
-                    prop.Value.TryGetProperty("engines", out var enginesEl) &&
-                    enginesEl.ValueKind == JsonValueKind.Object &&
-                    enginesEl.TryGetProperty("node", out var nodeEl) &&
-                    nodeEl.ValueKind == JsonValueKind.String)
+                string? deprecated = null;
+                if (prop.Value.ValueKind == JsonValueKind.Object)
                 {
-                    enginesNode = nodeEl.GetString();
+                    if (prop.Value.TryGetProperty("engines", out var enginesEl) &&
+                        enginesEl.ValueKind == JsonValueKind.Object &&
+                        enginesEl.TryGetProperty("node", out var nodeEl) &&
+                        nodeEl.ValueKind == JsonValueKind.String)
+                    {
+                        enginesNode = nodeEl.GetString();
+                    }
+
+                    if (prop.Value.TryGetProperty("deprecated", out var deprecatedEl) &&
+                        deprecatedEl.ValueKind == JsonValueKind.String)
+                    {
+                        var depText = deprecatedEl.GetString()?.Trim();
+                        if (!string.IsNullOrEmpty(depText))
+                        {
+                            deprecated = depText;
+                        }
+                    }
                 }
 
-                versions.Add(new NpmVersionMetadata(semVer, enginesNode));
+                versions.Add(new NpmVersionMetadata(semVer, enginesNode, deprecated));
+            }
+        }
+
+        DateTimeOffset? modifiedAtUtc = null;
+        if (root.TryGetProperty("modified", out var modifiedEl) &&
+            modifiedEl.ValueKind == JsonValueKind.String &&
+            TryParseUtcTimestamp(modifiedEl.GetString(), out var parsedModified))
+        {
+            modifiedAtUtc = parsedModified;
+        }
+
+        Dictionary<string, DateTimeOffset>? versionPublishTimes = null;
+        if (root.TryGetProperty("time", out var timeEl) &&
+            timeEl.ValueKind == JsonValueKind.Object)
+        {
+            versionPublishTimes = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+            foreach (var timeProp in timeEl.EnumerateObject())
+            {
+                if (timeProp.Value.ValueKind != JsonValueKind.String ||
+                    !TryParseUtcTimestamp(timeProp.Value.GetString(), out var parsedTime))
+                {
+                    continue;
+                }
+
+                if (string.Equals(timeProp.Name, "modified", StringComparison.OrdinalIgnoreCase))
+                {
+                    modifiedAtUtc ??= parsedTime;
+                    continue;
+                }
+
+                if (string.Equals(timeProp.Name, "created", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                versionPublishTimes[timeProp.Name] = parsedTime;
             }
         }
 
         var repositoryUrl = ExtractRepositoryUrlFromRoot(root, distTagLatest);
 
-        return new NpmCachedPackage(distTagLatest, versions, repositoryUrl);
+        return new NpmCachedPackage(distTagLatest, versions, repositoryUrl, modifiedAtUtc, versionPublishTimes);
     }
 
-    private static string? ExtractRepositoryUrlFromDocument(string json, string? preferredVersion)
+    private static NpmCachedPackage MergeMetadata(NpmCachedPackage abbreviated, NpmCachedPackage full)
     {
-        using var doc = JsonDocument.Parse(json);
-        return ExtractRepositoryUrlFromRoot(doc.RootElement, preferredVersion);
+        var repositoryUrl = !string.IsNullOrWhiteSpace(abbreviated.RepositoryUrl)
+            ? abbreviated.RepositoryUrl
+            : full.RepositoryUrl;
+
+        var modifiedAtUtc = full.ModifiedAtUtc ?? abbreviated.ModifiedAtUtc;
+
+        IReadOnlyDictionary<string, DateTimeOffset>? versionPublishTimes = full.VersionPublishTimes is { Count: > 0 }
+            ? full.VersionPublishTimes
+            : abbreviated.VersionPublishTimes;
+
+        var fullDeprecatedByVersion = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var v in full.Versions)
+        {
+            if (!string.IsNullOrWhiteSpace(v.Deprecated))
+            {
+                fullDeprecatedByVersion[v.Version.OriginalString] = v.Deprecated;
+            }
+        }
+
+        var mergedVersions = abbreviated.Versions;
+        if (fullDeprecatedByVersion.Count > 0)
+        {
+            mergedVersions = abbreviated.Versions
+                .Select(v =>
+                    string.IsNullOrWhiteSpace(v.Deprecated) &&
+                    fullDeprecatedByVersion.TryGetValue(v.Version.OriginalString, out var fullDep)
+                        ? v with { Deprecated = fullDep }
+                        : v)
+                .ToList();
+        }
+
+        return new NpmCachedPackage(
+            abbreviated.DistTagLatest ?? full.DistTagLatest,
+            mergedVersions,
+            repositoryUrl,
+            modifiedAtUtc,
+            versionPublishTimes);
+    }
+
+    private static bool TryParseUtcTimestamp(string? raw, out DateTimeOffset timestamp)
+    {
+        timestamp = default;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        return DateTimeOffset.TryParse(
+            raw.Trim(),
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out timestamp);
     }
 
     private static string? ExtractRepositoryUrlFromRoot(JsonElement root, string? preferredVersion)
@@ -291,8 +388,8 @@ public sealed class NpmRegistryClient : IRegistryClient
 
     private static RegistryLookupResult EvaluateQuery(RegistryLookupQuery query, NpmCachedPackage package)
     {
-        var currentIsPrerelease = RegistrySemVer.TryParse(query.CurrentVersion, out var currentSemVer)
-            && currentSemVer.IsPrerelease;
+        var hasCurrentSemVer = RegistrySemVer.TryParse(query.CurrentVersion, out var currentSemVer);
+        var currentIsPrerelease = hasCurrentSemVer && currentSemVer.IsPrerelease;
 
         var candidates = package.Versions
             .Where(v => currentIsPrerelease || !v.Version.IsPrerelease)
@@ -303,6 +400,28 @@ public sealed class NpmRegistryClient : IRegistryClient
         var latestVersion = latestVersionMeta?.Version.OriginalString
             ?? package.DistTagLatest
             ?? query.CurrentVersion;
+
+        var currentVersionMeta = package.Versions.FirstOrDefault(v =>
+            string.Equals(v.Version.OriginalString, query.CurrentVersion, StringComparison.OrdinalIgnoreCase) ||
+            (hasCurrentSemVer && v.Version.CompareTo(currentSemVer) == 0));
+
+        var deprecationMessage = !string.IsNullOrWhiteSpace(latestVersionMeta?.Deprecated)
+            ? latestVersionMeta.Deprecated
+            : !string.IsNullOrWhiteSpace(currentVersionMeta?.Deprecated)
+                ? currentVersionMeta.Deprecated
+                : null;
+        var isDeprecated = !string.IsNullOrWhiteSpace(deprecationMessage);
+
+        DateTimeOffset? publishedAtUtc = null;
+        if (package.VersionPublishTimes is not null &&
+            package.VersionPublishTimes.TryGetValue(latestVersion, out var exactPublished))
+        {
+            publishedAtUtc = exactPublished;
+        }
+        else if (package.ModifiedAtUtc.HasValue)
+        {
+            publishedAtUtc = package.ModifiedAtUtc;
+        }
 
         var releaseNotesUrl = RegistryUrlNormalizer.DeriveReleaseNotesUrl(package.RepositoryUrl);
 
@@ -318,7 +437,10 @@ public sealed class NpmRegistryClient : IRegistryClient
                 LatestCompatibleVersion: latestVersion,
                 IsRuntimeCompatible: true,
                 RepositoryUrl: package.RepositoryUrl,
-                ReleaseNotesUrl: releaseNotesUrl);
+                ReleaseNotesUrl: releaseNotesUrl,
+                IsDeprecated: isDeprecated,
+                DeprecationMessage: deprecationMessage,
+                PublishedAtUtc: publishedAtUtc);
         }
 
         var latestCompatible = latestVersionMeta is null
@@ -335,7 +457,10 @@ public sealed class NpmRegistryClient : IRegistryClient
                 LatestCompatibleVersion: latestVersion,
                 IsRuntimeCompatible: true,
                 RepositoryUrl: package.RepositoryUrl,
-                ReleaseNotesUrl: releaseNotesUrl);
+                ReleaseNotesUrl: releaseNotesUrl,
+                IsDeprecated: isDeprecated,
+                DeprecationMessage: deprecationMessage,
+                PublishedAtUtc: publishedAtUtc);
         }
 
         var latestParsed = latestVersionMeta?.Version;
@@ -352,7 +477,10 @@ public sealed class NpmRegistryClient : IRegistryClient
             LatestCompatibleVersion: highestCompatible?.Version.OriginalString,
             IsRuntimeCompatible: false,
             RepositoryUrl: package.RepositoryUrl,
-            ReleaseNotesUrl: releaseNotesUrl);
+            ReleaseNotesUrl: releaseNotesUrl,
+            IsDeprecated: isDeprecated,
+            DeprecationMessage: deprecationMessage,
+            PublishedAtUtc: publishedAtUtc);
     }
 
     private static NpmVersionMetadata? SelectLatestVersion(
@@ -402,12 +530,17 @@ public sealed class NpmRegistryClient : IRegistryClient
             IsRuntimeCompatible: true,
             LookupFailed: true);
 
-    private sealed record NpmVersionMetadata(RegistrySemVer Version, string? EnginesNode);
+    private sealed record NpmVersionMetadata(
+        RegistrySemVer Version,
+        string? EnginesNode,
+        string? Deprecated = null);
 
     private sealed record NpmCachedPackage(
         string? DistTagLatest,
         IReadOnlyList<NpmVersionMetadata> Versions,
-        string? RepositoryUrl);
+        string? RepositoryUrl,
+        DateTimeOffset? ModifiedAtUtc = null,
+        IReadOnlyDictionary<string, DateTimeOffset>? VersionPublishTimes = null);
 }
 
 internal readonly struct RegistrySemVer : IComparable<RegistrySemVer>

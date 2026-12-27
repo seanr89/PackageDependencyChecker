@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -289,6 +290,14 @@ public sealed class NuGetRegistryClient : IRegistryClient
             repositoryUrl = FindFallbackRepositoryUrl(package);
         }
 
+        var deprecationSource = latestMeta?.IsDeprecated == true
+            ? latestMeta
+            : TryGetLoadedMetadata(package, currentSemVer);
+        var isDeprecated = deprecationSource?.IsDeprecated == true;
+        var deprecationMessage = isDeprecated ? deprecationSource?.DeprecationMessage : null;
+        var alternatePackage = isDeprecated ? deprecationSource?.AlternatePackage : null;
+        var publishedAtUtc = latestMeta?.PublishedAtUtc;
+
         var releaseNotesUrl = RegistryUrlNormalizer.DeriveReleaseNotesUrl(repositoryUrl);
 
         var lowestTargetTfm = NuGetTfm.ParseLowest(query.TargetRuntime);
@@ -303,7 +312,11 @@ public sealed class NuGetRegistryClient : IRegistryClient
                 LatestCompatibleVersion: latestVersion,
                 IsRuntimeCompatible: true,
                 RepositoryUrl: repositoryUrl,
-                ReleaseNotesUrl: releaseNotesUrl);
+                ReleaseNotesUrl: releaseNotesUrl,
+                IsDeprecated: isDeprecated,
+                DeprecationMessage: deprecationMessage,
+                AlternatePackage: alternatePackage,
+                PublishedAtUtc: publishedAtUtc);
         }
 
         if (IsVersionCompatibleWithTfm(latestMeta, lowestTargetTfm.Value))
@@ -317,7 +330,11 @@ public sealed class NuGetRegistryClient : IRegistryClient
                 LatestCompatibleVersion: latestVersion,
                 IsRuntimeCompatible: true,
                 RepositoryUrl: repositoryUrl,
-                ReleaseNotesUrl: releaseNotesUrl);
+                ReleaseNotesUrl: releaseNotesUrl,
+                IsDeprecated: isDeprecated,
+                DeprecationMessage: deprecationMessage,
+                AlternatePackage: alternatePackage,
+                PublishedAtUtc: publishedAtUtc);
         }
 
         string? latestCompatibleVersion = null;
@@ -351,7 +368,11 @@ public sealed class NuGetRegistryClient : IRegistryClient
             LatestCompatibleVersion: latestCompatibleVersion,
             IsRuntimeCompatible: false,
             RepositoryUrl: repositoryUrl,
-            ReleaseNotesUrl: releaseNotesUrl);
+            ReleaseNotesUrl: releaseNotesUrl,
+            IsDeprecated: isDeprecated,
+            DeprecationMessage: deprecationMessage,
+            AlternatePackage: alternatePackage,
+            PublishedAtUtc: publishedAtUtc);
     }
 
     private static bool IsVersionCompatibleWithTfm(NuGetVersionMetadata metadata, NuGetTfm targetTfm)
@@ -421,6 +442,39 @@ public sealed class NuGetRegistryClient : IRegistryClient
         {
             _semaphore.Release();
         }
+    }
+
+    private static NuGetVersionMetadata? TryGetLoadedMetadata(
+        NuGetCachedPackage package,
+        RegistrySemVer targetVersion)
+    {
+        for (var i = package.Pages.Count - 1; i >= 0; i--)
+        {
+            var page = package.Pages[i];
+            IReadOnlyDictionary<string, NuGetVersionMetadata>? entries = page.InlineEntries;
+            if (entries is null && !string.IsNullOrWhiteSpace(page.PageUrl))
+            {
+                package.LoadedPages.TryGetValue(page.PageUrl, out entries);
+            }
+
+            if (entries is null)
+            {
+                continue;
+            }
+
+            if (entries.TryGetValue(targetVersion.OriginalString, out var exact))
+            {
+                return exact;
+            }
+
+            var match = entries.Values.FirstOrDefault(e => e.Version.CompareTo(targetVersion) == 0);
+            if (match is not null)
+            {
+                return match;
+            }
+        }
+
+        return null;
     }
 
     private static string? FindFallbackRepositoryUrl(NuGetCachedPackage package)
@@ -631,11 +685,83 @@ public sealed class NuGetRegistryClient : IRegistryClient
                 }
             }
 
+            DateTimeOffset? publishedAtUtc = null;
+            if (entry.TryGetProperty("published", out var publishedEl) &&
+                publishedEl.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParse(
+                    publishedEl.GetString()?.Trim(),
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var parsedPublished) &&
+                parsedPublished.Year > 1900)
+            {
+                publishedAtUtc = parsedPublished;
+            }
+
+            var isDeprecated = false;
+            string? deprecationMessage = null;
+            string? alternatePackage = null;
+            if (entry.TryGetProperty("deprecation", out var deprecationEl) &&
+                deprecationEl.ValueKind == JsonValueKind.Object)
+            {
+                isDeprecated = true;
+
+                if (deprecationEl.TryGetProperty("message", out var msgEl) &&
+                    msgEl.ValueKind == JsonValueKind.String)
+                {
+                    var trimmedMsg = msgEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(trimmedMsg))
+                    {
+                        deprecationMessage = trimmedMsg;
+                    }
+                }
+
+                var reasons = new List<string>();
+                if (deprecationEl.TryGetProperty("reasons", out var reasonsEl) &&
+                    reasonsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var reasonItem in reasonsEl.EnumerateArray())
+                    {
+                        if (reasonItem.ValueKind == JsonValueKind.String)
+                        {
+                            var reasonText = reasonItem.GetString()?.Trim();
+                            if (!string.IsNullOrEmpty(reasonText))
+                            {
+                                reasons.Add(reasonText);
+                            }
+                        }
+                    }
+                }
+
+                if (deprecationEl.TryGetProperty("alternatePackage", out var altEl) &&
+                    altEl.ValueKind == JsonValueKind.Object &&
+                    altEl.TryGetProperty("id", out var altIdEl) &&
+                    altIdEl.ValueKind == JsonValueKind.String)
+                {
+                    var trimmedAlt = altIdEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(trimmedAlt))
+                    {
+                        alternatePackage = trimmedAlt;
+                    }
+                }
+
+                if (string.IsNullOrEmpty(deprecationMessage))
+                {
+                    deprecationMessage = reasons.Count > 0
+                        ? $"Deprecated ({string.Join(", ", reasons)})."
+                        : "This package has been deprecated by its publisher.";
+                }
+            }
+
             entries[semVer.OriginalString] = new NuGetVersionMetadata(
                 semVer,
                 listed,
                 normalizedRepo,
-                targetFrameworks);
+                targetFrameworks,
+                isDeprecated,
+                deprecationMessage,
+                alternatePackage,
+                publishedAtUtc);
         }
 
         return entries;
@@ -656,7 +782,11 @@ public sealed class NuGetRegistryClient : IRegistryClient
         RegistrySemVer Version,
         bool? Listed,
         string? RepositoryUrl,
-        IReadOnlyList<NuGetTfm> TargetFrameworks);
+        IReadOnlyList<NuGetTfm> TargetFrameworks,
+        bool IsDeprecated = false,
+        string? DeprecationMessage = null,
+        string? AlternatePackage = null,
+        DateTimeOffset? PublishedAtUtc = null);
 
     private sealed record NuGetCatalogPage(
         string? PageUrl,

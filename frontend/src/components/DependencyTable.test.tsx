@@ -134,6 +134,9 @@ function DashboardHarness({
   const [upgradeableOnly, setUpgradeableOnly] = useState(false);
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
+  const [deprecatedOnly, setDeprecatedOnly] = useState(false);
+  const [staleOnly, setStaleOnly] = useState(false);
+  const [archivedOnly, setArchivedOnly] = useState(false);
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
 
   const clearAll = () => {
@@ -144,6 +147,9 @@ function DashboardHarness({
     setUpgradeableOnly(false);
     setDirectOnly(false);
     setHasCvesOnly(false);
+    setDeprecatedOnly(false);
+    setStaleOnly(false);
+    setArchivedOnly(false);
   };
 
   return (
@@ -167,11 +173,17 @@ function DashboardHarness({
         upgradeableOnly={upgradeableOnly}
         directOnly={directOnly}
         hasCvesOnly={hasCvesOnly}
+        deprecatedOnly={deprecatedOnly}
+        staleOnly={staleOnly}
+        archivedOnly={archivedOnly}
         selectedPackageId={selectedPackageId}
         onSearchChange={setSearchQuery}
         onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
         onToggleDirect={() => setDirectOnly((prev) => !prev)}
         onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
+        onToggleDeprecated={() => setDeprecatedOnly((prev) => !prev)}
+        onToggleStale={() => setStaleOnly((prev) => !prev)}
+        onToggleArchived={() => setArchivedOnly((prev) => !prev)}
         onSelectAllChip={clearAll}
         onClearRiskFilter={() => setRiskTierFilter(null)}
         onClearCveFilter={() => setCveSeverityFilter(null)}
@@ -390,5 +402,78 @@ describe('DependencyTable & SummaryCards', () => {
     expect(
       screen.getByRole('button', { name: /update selected \(4\)/i }),
     ).toBeInTheDocument();
+  });
+
+  it('displays deprecation messages, health badges, and filters by Deprecated, Stale, and Archived', async () => {
+    const user = userEvent.setup();
+    const healthPackages: PackageAnalysisResult[] = [
+      makePkg({
+        name: 'deprecated-pkg',
+        riskLevel: 'Low',
+        riskScore: 10,
+        semVerJump: 'Patch',
+        health: {
+          isDeprecated: true,
+          deprecationMessage: 'Replaced by modern-pkg.',
+          alternatePackage: 'modern-pkg',
+          isStale: false,
+          isArchived: false,
+          openSsfScore: 3.2,
+        },
+      }),
+      makePkg({
+        name: 'archived-pkg',
+        riskLevel: 'Medium',
+        riskScore: 30,
+        semVerJump: 'Minor',
+        health: {
+          isDeprecated: false,
+          isStale: true,
+          isArchived: true,
+          publishedAtUtc: '2021-04-10T00:00:00Z',
+          openSsfScore: 8.1,
+        },
+      }),
+      makePkg({
+        name: 'healthy-pkg',
+        riskLevel: 'Low',
+        riskScore: 5,
+        semVerJump: 'Patch',
+        health: {
+          isDeprecated: false,
+          isStale: false,
+          isArchived: false,
+          publishedAtUtc: '2026-01-01T00:00:00Z',
+          openSsfScore: 9.0,
+        },
+      }),
+    ];
+
+    render(<DashboardHarness packages={healthPackages} />);
+
+    expect(screen.getByText(/Deprecated: Replaced by modern-pkg\./i)).toBeInTheDocument();
+    expect(screen.getByText('Scorecard 3.2/10')).toBeInTheDocument();
+    expect(screen.getByText('Scorecard 8.1/10')).toBeInTheDocument();
+
+    const deprecatedChip = screen.getByRole('button', { name: 'Deprecated' });
+    await user.click(deprecatedChip);
+    expect(screen.getByText('deprecated-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('archived-pkg')).not.toBeInTheDocument();
+    expect(screen.queryByText('healthy-pkg')).not.toBeInTheDocument();
+
+    await user.click(deprecatedChip);
+    const staleChip = screen.getByRole('button', { name: 'Stale' });
+    await user.click(staleChip);
+    expect(screen.getByText('archived-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('deprecated-pkg')).not.toBeInTheDocument();
+
+    await user.click(staleChip);
+    const archivedChip = screen.getByRole('button', { name: 'Archived' });
+    await user.click(archivedChip);
+    expect(screen.getByText('archived-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('healthy-pkg')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('healthy-pkg')).toBeInTheDocument();
   });
 });

@@ -6,6 +6,7 @@ using DepAnalyzer.Api.Configuration;
 using DepAnalyzer.Api.Endpoints;
 using DepAnalyzer.Api.Services.Advisories;
 using DepAnalyzer.Api.Services.Changelogs;
+using DepAnalyzer.Api.Services.Health;
 using DepAnalyzer.Api.Services.Jobs;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
@@ -36,6 +37,7 @@ builder.Services.AddHttpClient(RegistryHttpClientNames.NuGet)
 builder.Services.AddHttpClient(RegistryHttpClientNames.Docker);
 builder.Services.AddHttpClient(OsvAdvisoryClient.HttpClientName);
 builder.Services.AddHttpClient(GitHubChangelogAnalyzer.HttpClientName);
+builder.Services.AddHttpClient(PackageHealthAnalyzer.ScorecardHttpClientName);
 builder.Services.AddProblemDetails();
 
 builder.Services.AddSingleton<IManifestParser, NpmManifestParser>();
@@ -46,6 +48,7 @@ builder.Services.AddSingleton<IRegistryClient, NuGetRegistryClient>();
 builder.Services.AddSingleton<IRegistryClient, DockerRegistryClient>();
 builder.Services.AddSingleton<IAdvisoryClient, OsvAdvisoryClient>();
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
+builder.Services.AddSingleton<IPackageHealthAnalyzer, PackageHealthAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();
 builder.Services.AddSingleton<IPackageUpdaterService, PackageUpdaterService>();
 builder.Services.AddSingleton<IReportGenerator, ReportGenerator>();

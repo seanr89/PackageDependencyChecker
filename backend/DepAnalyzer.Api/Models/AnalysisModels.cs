@@ -110,7 +110,10 @@ public enum WarningCode
     UsageScanTruncated,
 
     [JsonStringEnumMemberName("INVALID_MANIFEST_PART")]
-    InvalidManifestPart
+    InvalidManifestPart,
+
+    [JsonStringEnumMemberName("SCORECARD_UNAVAILABLE")]
+    ScorecardUnavailable
 }
 
 public sealed record AnalysisWarning(
@@ -155,7 +158,18 @@ public sealed record PackageAnalysisResult(
     IReadOnlyList<BreakingChangeItem> BreakingChanges,
     IReadOnlyList<UsageLocation> UsageLocations,
     string? RepositoryUrl = null,
-    string? ReleaseNotesUrl = null);
+    string? ReleaseNotesUrl = null,
+    PackageHealth? Health = null);
+
+public sealed record PackageHealth(
+    bool IsDeprecated = false,
+    string? DeprecationMessage = null,
+    string? AlternatePackage = null,
+    DateTimeOffset? PublishedAtUtc = null,
+    bool IsStale = false,
+    bool? IsArchived = null,
+    double? OpenSsfScore = null,
+    string? OpenSsfScorecardUrl = null);
 
 public sealed record SecurityAdvisory(
     string Id,
