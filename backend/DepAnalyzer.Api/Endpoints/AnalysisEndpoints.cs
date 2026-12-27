@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using DepAnalyzer.Api.Models;
+using DepAnalyzer.Api.Services.Git;
 using DepAnalyzer.Api.Services.Jobs;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Updates;
@@ -37,6 +38,10 @@ public static class AnalysisEndpoints
         app.MapGet("/api/analysis/{id}", HandleGetResult);
 
         app.MapPost("/api/analysis/{id}/update", HandleUpdatePackagesAsync);
+
+        app.MapGet("/api/analysis/{id}/git/status", HandleGetGitStatusAsync);
+
+        app.MapPost("/api/analysis/{id}/git/quick-wins-branch", HandleCreateQuickWinsBranchAsync);
 
         return app;
     }
@@ -385,6 +390,101 @@ public static class AnalysisEndpoints
             return Results.Problem(
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Package update failed",
+                detail: ex.Message);
+        }
+    }
+
+    private static async Task<IResult> HandleGetGitStatusAsync(
+        string id,
+        IAnalysisJobStore jobStore,
+        IGitWorkflowService gitWorkflowService,
+        CancellationToken cancellationToken)
+    {
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status != AnalysisStage.Completed || snapshot.Result is null)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Analysis not ready",
+                detail: "Git status can only be checked after analysis has completed.");
+        }
+
+        if (string.IsNullOrWhiteSpace(snapshot.Result.RepoPath))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "No local repository linked",
+                detail: "Re-run this scan in Mode B with a local repository path to use Git workflows.");
+        }
+
+        try
+        {
+            var status = await gitWorkflowService
+                .GetStatusAsync(snapshot.Result.RepoPath, cancellationToken)
+                .ConfigureAwait(false);
+            return Results.Ok(status);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Git status check failed",
+                detail: ex.Message);
+        }
+    }
+
+    private static async Task<IResult> HandleCreateQuickWinsBranchAsync(
+        string id,
+        CreateQuickWinsBranchRequest? request,
+        IAnalysisJobStore jobStore,
+        IGitWorkflowService gitWorkflowService,
+        CancellationToken cancellationToken)
+    {
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status != AnalysisStage.Completed || snapshot.Result is null)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Analysis not ready",
+                detail: "Branches can only be created after analysis has completed.");
+        }
+
+        try
+        {
+            var branchResponse = await gitWorkflowService
+                .CreateQuickWinsBranchAsync(snapshot.Result, request ?? new CreateQuickWinsBranchRequest(), cancellationToken)
+                .ConfigureAwait(false);
+
+            jobStore.UpdateResult(id, branchResponse.Analysis);
+            return Results.Ok(branchResponse);
+        }
+        catch (GitDirtyWorkingTreeException ex)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Working tree has uncommitted changes",
+                detail: ex.Message,
+                extensions: new Dictionary<string, object?> { ["dirtyFiles"] = ex.DirtyFiles });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Branch creation failed",
                 detail: ex.Message);
         }
     }

@@ -118,6 +118,9 @@ function DashboardHarness({
   canUpdatePackages,
   updatingPackageIds,
   onUpdatePackages,
+  onCopyQuickWinsPr,
+  onOpenQuickWinsBranch,
+  onCopyPrDescription,
 }: {
   packages?: PackageAnalysisResult[];
   summary?: AnalysisSummary;
@@ -125,6 +128,9 @@ function DashboardHarness({
   canUpdatePackages?: boolean;
   updatingPackageIds?: ReadonlySet<string>;
   onUpdatePackages?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
+  onCopyQuickWinsPr?: () => void;
+  onOpenQuickWinsBranch?: () => void;
+  onCopyPrDescription?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [riskTierFilter, setRiskTierFilter] = useState<RiskLevel | null>(null);
@@ -163,6 +169,9 @@ function DashboardHarness({
           setRiskTierFilter((prev) => (prev === level ? null : level))
         }
         onToggleQuickWins={() => setQuickWinsOnly((prev) => !prev)}
+        canCreateGitBranch={canUpdatePackages}
+        onCopyQuickWinsPr={onCopyQuickWinsPr}
+        onOpenQuickWinsBranch={onOpenQuickWinsBranch}
       />
       <DependencyTable
         packages={packages}
@@ -196,6 +205,7 @@ function DashboardHarness({
         canUpdatePackages={canUpdatePackages}
         updatingPackageIds={updatingPackageIds}
         onUpdatePackages={onUpdatePackages}
+        onCopyPrDescription={onCopyPrDescription}
       />
     </div>
   );
@@ -475,5 +485,34 @@ describe('DependencyTable & SummaryCards', () => {
 
     await user.click(screen.getByRole('button', { name: 'All' }));
     expect(screen.getByText('healthy-pkg')).toBeInTheDocument();
+  });
+
+  it('wires Quick Wins PR copy, branch creation, and bulk Copy PR Description actions', async () => {
+    const user = userEvent.setup();
+    const onCopyQuickWinsPr = vi.fn();
+    const onOpenQuickWinsBranch = vi.fn();
+    const onCopyPrDescription = vi.fn();
+
+    render(
+      <DashboardHarness
+        canUpdatePackages={true}
+        onUpdatePackages={vi.fn()}
+        onCopyQuickWinsPr={onCopyQuickWinsPr}
+        onOpenQuickWinsBranch={onOpenQuickWinsBranch}
+        onCopyPrDescription={onCopyPrDescription}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Copy Quick Wins PR/i }));
+    expect(onCopyQuickWinsPr).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: /Create Quick Wins Branch/i }));
+    expect(onOpenQuickWinsBranch).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('checkbox', { name: /select critical-pkg/i }));
+    await user.click(screen.getByRole('button', { name: /Copy PR Description/i }));
+    expect(onCopyPrDescription).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'critical-pkg' }),
+    ]);
   });
 });

@@ -2,7 +2,10 @@ import type {
   AnalysisJobAccepted,
   AnalysisProgressEvent,
   AnalysisResponse,
+  CreateQuickWinsBranchRequest,
+  CreateQuickWinsBranchResponse,
   DirectoryPickResponse,
+  GitRepoStatusResponse,
   PackageUpdateRequest,
   PackageUpdateResponse,
   ReportExportRequest,
@@ -257,6 +260,49 @@ export async function updateAnalysisPackages(
   }
 
   return (await response.json()) as PackageUpdateResponse;
+}
+
+export async function getGitRepoStatus(
+  analysisId: string,
+): Promise<GitRepoStatusResponse> {
+  const response = await fetch(
+    buildUrl(`/api/analysis/${encodeURIComponent(analysisId)}/git/status`),
+    {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as GitRepoStatusResponse;
+}
+
+export async function createQuickWinsBranch(
+  analysisId: string,
+  request: CreateQuickWinsBranchRequest,
+): Promise<CreateQuickWinsBranchResponse> {
+  const response = await fetch(
+    buildUrl(`/api/analysis/${encodeURIComponent(analysisId)}/git/quick-wins-branch`),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as CreateQuickWinsBranchResponse;
 }
 
 export async function exportReport(
