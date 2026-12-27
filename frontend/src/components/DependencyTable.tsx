@@ -14,8 +14,11 @@ import {
   ArrowUp,
   ArrowUpCircle,
   ArrowUpDown,
+  Check,
   CheckCircle2,
+  Copy,
   FileCode2,
+  GitBranch,
   Loader2,
   PackageSearch,
   Search,
@@ -72,6 +75,9 @@ export interface DependencyTableProps {
   canUpdatePackages?: boolean;
   updatingPackageIds?: ReadonlySet<string>;
   onUpdatePackages?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
+  onCopyPrDescription?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
+  prCopyStatus?: 'idle' | 'copied' | 'error';
+  onCreateBranchForSelection?: (packages: PackageAnalysisResult[]) => void;
 }
 
 function getPreferredTargetVersion(pkg: PackageAnalysisResult): string {
@@ -118,6 +124,9 @@ export function DependencyTable({
   canUpdatePackages = false,
   updatingPackageIds,
   onUpdatePackages,
+  onCopyPrDescription,
+  prCopyStatus = 'idle',
+  onCreateBranchForSelection,
 }: DependencyTableProps) {
   const [sorting, setSorting] = useState<SortingState>(DEFAULT_SORT);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
@@ -816,6 +825,28 @@ export function DependencyTable({
             )}
           </div>
 
+          {onCopyPrDescription &&
+            selectedPackages.length === 0 &&
+            visibleUpdatablePackages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void onCopyPrDescription(visibleUpdatablePackages)}
+                className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900 focus:outline-none focus-visible:underline"
+              >
+                {prCopyStatus === 'copied' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    <span className="text-emerald-700">Copied PR</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Copy PR Description</span>
+                  </>
+                )}
+              </button>
+            )}
+
           {anyFilterActive && (
             <button
               type="button"
@@ -842,6 +873,37 @@ export function DependencyTable({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {onCopyPrDescription && (
+                <button
+                  type="button"
+                  onClick={() => void onCopyPrDescription(selectedPackages)}
+                  disabled={isAnyUpdating}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {prCopyStatus === 'copied' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                      <span className="text-emerald-700">Copied PR</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Copy PR Description</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {onCreateBranchForSelection && canUpdatePackages && (
+                <button
+                  type="button"
+                  onClick={() => onCreateBranchForSelection(selectedPackages)}
+                  disabled={isAnyUpdating}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Create Branch</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setCheckedIds(new Set())}
@@ -940,7 +1002,29 @@ export function DependencyTable({
                     <p className="text-xs text-slate-500">
                       Try clearing your search query, risk matrix selection, or filter chips.
                     </p>
-                    {anyFilterActive && (
+                    {onCopyPrDescription &&
+            selectedPackages.length === 0 &&
+            visibleUpdatablePackages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void onCopyPrDescription(visibleUpdatablePackages)}
+                className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900 focus:outline-none focus-visible:underline"
+              >
+                {prCopyStatus === 'copied' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    <span className="text-emerald-700">Copied PR</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Copy PR Description</span>
+                  </>
+                )}
+              </button>
+            )}
+
+          {anyFilterActive && (
                       <button
                         type="button"
                         onClick={onClearAllFilters}

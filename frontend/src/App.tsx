@@ -17,6 +17,7 @@ import { ExportMenu } from './components/ExportMenu';
 import { HowItWorksPage } from './components/HowItWorksPage';
 import { PackageDetailDrawer } from './components/PackageDetailDrawer';
 import { ProgressStepper } from './components/ProgressStepper';
+import { QuickWinsBranchModal } from './components/QuickWinsBranchModal';
 import { RiskMatrix } from './components/RiskMatrix';
 import { SummaryCards } from './components/SummaryCards';
 import { UploadPanel } from './components/UploadPanel';
@@ -26,10 +27,12 @@ import type {
   AnalysisProgressEvent,
   AnalysisResponse,
   AnalysisStage,
+  CreateQuickWinsBranchResponse,
   PackageAnalysisResult,
   RiskLevel,
 } from './types/analysis';
-import type { CveSeverityBucket } from './utils/risk';
+import { generatePrDescription } from './utils/prDescription';
+import { type CveSeverityBucket, isQuickWin } from './utils/risk';
 
 type ViewState = 'upload' | 'progress' | 'dashboard';
 
@@ -71,6 +74,10 @@ export function App() {
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
   const [updatingPackageIds, setUpdatingPackageIds] = useState<Set<string>>(() => new Set());
   const [updateFeedback, setUpdateFeedback] = useState<UpdateFeedback | null>(null);
+  const [branchModalPackages, setBranchModalPackages] = useState<PackageAnalysisResult[] | null>(null);
+  const [branchModalIsQuickWins, setBranchModalIsQuickWins] = useState(false);
+  const [quickWinsPrCopyStatus, setQuickWinsPrCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [tablePrCopyStatus, setTablePrCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
   const [showGuide, setShowGuide] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
 
@@ -96,6 +103,9 @@ export function App() {
     setSelectedPackageId(null);
     setUpdatingPackageIds(new Set());
     setUpdateFeedback(null);
+    setBranchModalPackages(null);
+    setQuickWinsPrCopyStatus('idle');
+    setTablePrCopyStatus('idle');
   };
 
   useEffect(() => {
@@ -202,6 +212,47 @@ export function App() {
 
   const handleSelectPackage = (pkg: PackageAnalysisResult) => {
     setSelectedPackageId((prev) => (prev === pkg.id ? null : pkg.id));
+  };
+
+  const handleCopyPrMarkdown = async (
+    targetPackages: PackageAnalysisResult[],
+    isQuickWinsFlag: boolean,
+    setStatus: (status: 'idle' | 'copied' | 'error') => void,
+  ) => {
+    if (!analysis || targetPackages.length === 0) {
+      return;
+    }
+
+    try {
+      const pr = generatePrDescription(analysis, targetPackages, { isQuickWins: isQuickWinsFlag });
+      await navigator.clipboard.writeText(`# ${pr.title}\n\n${pr.body}`);
+      setStatus('copied');
+      window.setTimeout(() => setStatus('idle'), 2000);
+    } catch {
+      setStatus('error');
+      window.setTimeout(() => setStatus('idle'), 2000);
+    }
+  };
+
+  const handleOpenQuickWinsBranch = () => {
+    if (!analysis) {
+      return;
+    }
+    const quickWins = analysis.packages.filter(isQuickWin);
+    if (quickWins.length === 0) {
+      return;
+    }
+    setBranchModalIsQuickWins(true);
+    setBranchModalPackages(quickWins);
+  };
+
+  const handleBranchCreated = (response: CreateQuickWinsBranchResponse) => {
+    setAnalysis(response.analysis);
+    setUpdateFeedback({
+      kind: 'success',
+      title: `Created branch ${response.branchName}${response.commitSha ? ` (${response.commitSha})` : ''}.`,
+      details: response.modifiedFiles.map((file) => `Modified: ${file}`),
+    });
   };
 
   const handleUpdatePackages = async (targets: PackageAnalysisResult[]) => {
@@ -442,6 +493,16 @@ export function App() {
               quickWinsOnly={quickWinsOnly}
               onToggleRiskTier={handleToggleRiskTier}
               onToggleQuickWins={() => setQuickWinsOnly((prev) => !prev)}
+              canCreateGitBranch={Boolean(analysis.repoPath)}
+              quickWinsPrCopyStatus={quickWinsPrCopyStatus}
+              onCopyQuickWinsPr={() =>
+                void handleCopyPrMarkdown(
+                  analysis.packages.filter(isQuickWin),
+                  true,
+                  setQuickWinsPrCopyStatus,
+                )
+              }
+              onOpenQuickWinsBranch={handleOpenQuickWinsBranch}
             />
 
             <RiskMatrix
@@ -481,7 +542,27 @@ export function App() {
               canUpdatePackages={Boolean(analysis.repoPath)}
               updatingPackageIds={updatingPackageIds}
               onUpdatePackages={handleUpdatePackages}
+              onCopyPrDescription={(pkgs) =>
+                void handleCopyPrMarkdown(pkgs, false, setTablePrCopyStatus)
+              }
+              prCopyStatus={tablePrCopyStatus}
+              onCreateBranchForSelection={(pkgs) => {
+                setBranchModalIsQuickWins(false);
+                setBranchModalPackages(pkgs);
+              }}
             />
+
+            {analysisId && (
+              <QuickWinsBranchModal
+                isOpen={branchModalPackages !== null}
+                analysisId={analysisId}
+                analysis={analysis}
+                packages={branchModalPackages ?? []}
+                isQuickWins={branchModalIsQuickWins}
+                onClose={() => setBranchModalPackages(null)}
+                onBranchCreated={handleBranchCreated}
+              />
+            )}
 
             <PackageDetailDrawer
               pkg={selectedPackage}

@@ -178,3 +178,35 @@ export interface PackageUpdateResponse {
   results: PackageUpdateItemResult[];
   analysis: AnalysisResponse;
 }
+
+export interface GitRepoStatusResponse {
+  isGitRepository: boolean;
+  currentBranch?: string | null;
+  isDirty: boolean;
+  dirtyFiles: string[];
+  isDetachedHead: boolean;
+  suggestedBranchName: string;
+  warningMessage?: string | null;
+}
+
+export interface CreateQuickWinsBranchRequest {
+  packages?: PackageUpdateTargetRequest[] | null;
+  branchName?: string | null;
+  allowDirtyWorkingTree?: boolean;
+  commitChanges?: boolean;
+  commitMessage?: string | null;
+}
+
+export interface CreateQuickWinsBranchResponse {
+  branchName: string;
+  previousBranch: string;
+  committed: boolean;
+  commitSha?: string | null;
+  modifiedFiles: string[];
+  updateResults: PackageUpdateItemResult[];
+  analysis: AnalysisResponse;
+  prTitle: string;
+  prBodyMarkdown: string;
+  suggestedPushCommand: string;
+  suggestedGhPrCommand: string;
+}

@@ -1,4 +1,11 @@
-import { ArrowUpCircle, ShieldAlert, Sparkles } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Check,
+  Copy,
+  GitBranch,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import type {
   AnalysisSummary,
   PackageAnalysisResult,
@@ -13,6 +20,10 @@ export interface SummaryCardsProps {
   quickWinsOnly: boolean;
   onToggleRiskTier: (level: RiskLevel) => void;
   onToggleQuickWins: () => void;
+  canCreateGitBranch?: boolean;
+  quickWinsPrCopyStatus?: 'idle' | 'copied' | 'error';
+  onCopyQuickWinsPr?: () => void;
+  onOpenQuickWinsBranch?: () => void;
 }
 
 export function SummaryCards({
@@ -22,6 +33,10 @@ export function SummaryCards({
   quickWinsOnly,
   onToggleRiskTier,
   onToggleQuickWins,
+  canCreateGitBranch = false,
+  quickWinsPrCopyStatus = 'idle',
+  onCopyQuickWinsPr,
+  onOpenQuickWinsBranch,
 }: SummaryCardsProps) {
   const quickWinsCount = packages.filter(isQuickWin).length;
 
@@ -117,6 +132,43 @@ export function SummaryCards({
             {quickWinsCount}
           </span>
         </button>
+
+        {quickWinsCount > 0 && onCopyQuickWinsPr && (
+          <button
+            type="button"
+            onClick={onCopyQuickWinsPr}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3.5 py-1.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+          >
+            {quickWinsPrCopyStatus === 'copied' ? (
+              <>
+                <Check className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <span className="text-emerald-700">Copied PR!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                <span>Copy Quick Wins PR</span>
+              </>
+            )}
+          </button>
+        )}
+
+        {quickWinsCount > 0 && onOpenQuickWinsBranch && (
+          <button
+            type="button"
+            onClick={onOpenQuickWinsBranch}
+            disabled={!canCreateGitBranch}
+            title={
+              canCreateGitBranch
+                ? 'Create a local Git branch and apply all security Quick Win upgrades'
+                : 'Attach a local Git repository (Mode B) to create a Quick Wins branch'
+            }
+            className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3.5 py-1.5 text-sm font-medium text-blue-700 shadow-sm transition-colors hover:border-blue-300 hover:bg-blue-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
+          >
+            <GitBranch className="h-4 w-4" aria-hidden="true" />
+            <span>Create Quick Wins Branch</span>
+          </button>
+        )}
       </div>
     </section>
   );

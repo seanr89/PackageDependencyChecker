@@ -297,6 +297,89 @@ public sealed class ContractSerializationTests
         Assert.Equal(export, JsonSerializer.Deserialize<ReportExportRequest>(exportJson, JsonOptions));
     }
 
+    [Fact]
+    public void GitWorkflowContracts_RoundTripWithCamelCase()
+    {
+        var status = new GitRepoStatusResponse(
+            IsGitRepository: true,
+            CurrentBranch: "main",
+            IsDirty: true,
+            DirtyFiles: [" M README.md"],
+            IsDetachedHead: false,
+            SuggestedBranchName: "depcheck/quick-wins-2026-12-27",
+            WarningMessage: "Uncommitted changes detected.");
+        var statusJson = JsonSerializer.Serialize(status, JsonOptions);
+        using (var doc = JsonDocument.Parse(statusJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("isGitRepository").GetBoolean());
+            Assert.Equal("main", doc.RootElement.GetProperty("currentBranch").GetString());
+            Assert.True(doc.RootElement.GetProperty("isDirty").GetBoolean());
+            Assert.Equal("depcheck/quick-wins-2026-12-27", doc.RootElement.GetProperty("suggestedBranchName").GetString());
+        }
+        var statusRoundTrip = JsonSerializer.Deserialize<GitRepoStatusResponse>(statusJson, JsonOptions);
+        Assert.NotNull(statusRoundTrip);
+        Assert.Equal(status.IsGitRepository, statusRoundTrip.IsGitRepository);
+        Assert.Equal(status.DirtyFiles, statusRoundTrip.DirtyFiles);
+        Assert.Equal(status.SuggestedBranchName, statusRoundTrip.SuggestedBranchName);
+
+        var req = new CreateQuickWinsBranchRequest(
+            Packages: [new PackageUpdateTargetRequest("npm:qs@6.11.0", "6.11.2")],
+            BranchName: "depcheck/quick-wins-2026-12-27",
+            AllowDirtyWorkingTree: true,
+            CommitChanges: true,
+            CommitMessage: "chore(deps): quick wins");
+        var reqJson = JsonSerializer.Serialize(req, JsonOptions);
+        var reqRoundTrip = JsonSerializer.Deserialize<CreateQuickWinsBranchRequest>(reqJson, JsonOptions);
+        Assert.NotNull(reqRoundTrip);
+        Assert.Equal(req.BranchName, reqRoundTrip.BranchName);
+        Assert.True(reqRoundTrip.AllowDirtyWorkingTree);
+        Assert.Single(reqRoundTrip.Packages!);
+
+        var emptyAnalysis = new AnalysisResponse(
+            AnalysisId: "scan-1",
+            GeneratedAtUtc: new DateTimeOffset(2026, 12, 27, 0, 0, 0, TimeSpan.Zero),
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "app",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(
+                TotalPackages: 0,
+                UpgradeablePackages: 0,
+                RiskCounts: new Dictionary<RiskLevel, int>
+                {
+                    [RiskLevel.Critical] = 0,
+                    [RiskLevel.High] = 0,
+                    [RiskLevel.Medium] = 0,
+                    [RiskLevel.Low] = 0
+                },
+                TotalCvesFixedByUpgrades: 0),
+            Packages: [],
+            Warnings: []);
+
+        var resp = new CreateQuickWinsBranchResponse(
+            BranchName: "depcheck/quick-wins-2026-12-27",
+            PreviousBranch: "main",
+            Committed: true,
+            CommitSha: "abc1234",
+            ModifiedFiles: ["package.json"],
+            UpdateResults: [],
+            Analysis: emptyAnalysis,
+            PrTitle: "chore(deps): apply 1 security Quick Win upgrade",
+            PrBodyMarkdown: "## Summary",
+            SuggestedPushCommand: "git push -u origin depcheck/quick-wins-2026-12-27",
+            SuggestedGhPrCommand: "gh pr create --title \"...\" --body-file pr-body.md");
+        var respJson = JsonSerializer.Serialize(resp, JsonOptions);
+        using (var doc = JsonDocument.Parse(respJson))
+        {
+            Assert.Equal("abc1234", doc.RootElement.GetProperty("commitSha").GetString());
+            Assert.Equal("chore(deps): apply 1 security Quick Win upgrade", doc.RootElement.GetProperty("prTitle").GetString());
+        }
+        var respRoundTrip = JsonSerializer.Deserialize<CreateQuickWinsBranchResponse>(respJson, JsonOptions);
+        Assert.NotNull(respRoundTrip);
+        Assert.Equal(resp.BranchName, respRoundTrip.BranchName);
+        Assert.Equal(resp.ModifiedFiles, respRoundTrip.ModifiedFiles);
+        Assert.Equal(resp.SuggestedPushCommand, respRoundTrip.SuggestedPushCommand);
+    }
+
     private static void AssertEnumValues<TEnum>((TEnum Value, string Literal)[] cases)
         where TEnum : struct, Enum
     {
