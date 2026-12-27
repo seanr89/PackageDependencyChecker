@@ -19,7 +19,7 @@ PackageDependencyChecker is a **local-first, zero-database web application** tha
 | `CHANGELOG.md` | Release history (Keep a Changelog format) |
 | `scripts/next-version.sh` | Semver bump calculator used by CI and local checks |
 | `.github/workflows/semver-tag.yml` | Automated tagger & GitHub Release bot on merges to `main` |
-| `.github/README.md` | Explainer README for the tagger bot & workflows |
+| `.github/WORKFLOWS.md` | Explainer guide for the tagger bot & workflows |
 | `backend/DepAnalyzer.Api/Program.cs` | Host setup, DI registration, CORS, static SPA fallback |
 | `backend/DepAnalyzer.Api/Configuration/AnalyzerOptions.cs` | Typed configuration options (`Analyzer:*`) |
 | `backend/DepAnalyzer.Api/Endpoints/` | Minimal API endpoints (`AnalysisEndpoints`, `RepoEndpoints`, `ReportEndpoints`) |
