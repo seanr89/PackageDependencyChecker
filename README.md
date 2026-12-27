@@ -2,7 +2,7 @@
 
 A **local-first, zero-database web application** for analyzing `npm`, `NuGet`, and `Docker` dependency manifests, checking public registries and security advisories, surfacing breaking-change signals from GitHub Releases, optionally scanning a local repository for direct usage, scoring upgrade risk deterministically, and exporting actionable reports.
 
-![DepCheck Dashboard Overview — summary KPI cards, interactive RiskMatrix, and dependency table](docs/images/01-hero-dashboard.png)
+[![DepCheck Dashboard Overview — summary KPI cards, interactive RiskMatrix, and dependency table](docs/images/01-hero-dashboard.png)](docs/images/01-hero-dashboard.png)
 
 ## Key Capabilities
 
@@ -10,45 +10,47 @@ A **local-first, zero-database web application** for analyzing `npm`, `NuGet`, a
   - `npm`: `package-lock.json` (lockfile v2/v3) with optional `package.json`, plus a degraded `package.json`-only fallback (emitting a `LOCKFILE_MISSING` warning).
   - `NuGet`: `.csproj` (single or multi-target TFMs, evaluated against the lowest TFM) with optional `Directory.Packages.props` (Central Package Management) and `packages.lock.json`.
   - `Docker`: `Dockerfile`, `Dockerfile.*`, and `*.Dockerfile` (multi-stage `FROM` + `ARG` resolution, Docker Hub / MCR tag updates, pinned OS package OSV lookups, EOL base image checks, and hardening checks with secret value redaction).
-- **Two Analysis Modes:**
+- **Two Analysis Modes** ([screenshot](#upload--local-repository-discovery)):
   - **Mode A (Manifest Upload):** Upload manifest files directly in the browser for registry, advisory, and changelog analysis.
   - **Mode B (Local Repo Discovery & Usage Scan):** Point the analyzer at a local repository path to discover manifests (`POST /api/repo/discover`) and scan source files for direct imports/`using` statements and matched breaking-change symbols.
-- **Async Pipeline with Live SSE Progress:** Analysis jobs run in the background (`202 Accepted`) and stream stage progress (`parsing → registries → advisories → changelogs → usage → scoring → completed`) over Server-Sent Events.
+- **Async Pipeline with Live SSE Progress** ([screenshot](#live-pipeline-progress)): Analysis jobs run in the background (`202 Accepted`) and stream stage progress (`parsing → registries → advisories → changelogs → usage → scoring → completed`) over Server-Sent Events.
 - **Deterministic Risk Scoring:** Computes `0–100` upgrade risk scores (`Critical`, `High`, `Medium`, `Low`) independent of CVE severity, short-circuiting up-to-date packages to `0` (`Low`), clamping upgradeable packages to `[5, 100]`, and flagging Quick Wins (`securityAdvisories.length > 0 && riskLevel === 'Low' && semVerJump !== 'None'`).
-- **Interactive Dashboard:** React + TypeScript + Vite + Tailwind CSS UI featuring summary KPI cards, a clickable 4×5 **RiskMatrix** (Upgrade Risk × Security Impact) with cross-filtering, a sortable/searchable TanStack Table, a package detail drawer, and collapsible non-fatal warnings.
-- **Report Export:** Export filtered or full results as **Markdown (`.md`)**, **standalone HTML (`.html`)**, or **JSON (`.json`)**.
+- **Interactive Dashboard** ([RiskMatrix](#risk-matrix-cross-filtering--quick-wins), [detail drawer](#package-detail-drawer)): React + TypeScript + Vite + Tailwind CSS UI featuring summary KPI cards, a clickable 4×5 **RiskMatrix** (Upgrade Risk × Security Impact) with cross-filtering, a sortable/searchable TanStack Table, a package detail drawer, and collapsible non-fatal warnings.
+- **Report Export** ([screenshot](#report-export)): Export filtered or full results as **Markdown (`.md`)**, **standalone HTML (`.html`)**, or **JSON (`.json`)**.
 
 ## Screenshots
+
+Jump to: [Upload & Discovery](#upload--local-repository-discovery) · [Live Progress](#live-pipeline-progress) · [RiskMatrix & Quick Wins](#risk-matrix-cross-filtering--quick-wins) · [Package Detail Drawer](#package-detail-drawer) · [Report Export](#report-export) · [How It Works](#built-in-methodology-guide)
 
 ### Upload & Local Repository Discovery
 Upload manifests directly in the browser or point DepCheck at a local repository to discover `npm`, `NuGet`, and `Docker` projects automatically.
 
-![Upload panel showing Mode A drag-and-drop and Mode B discovered npm, NuGet, and Docker manifests](docs/images/02-upload-and-discovery.png)
+[![Upload panel showing Mode A drag-and-drop and Mode B discovered npm, NuGet, and Docker manifests](docs/images/02-upload-and-discovery.png)](docs/images/02-upload-and-discovery.png)
 
 ### Live Pipeline Progress
 Track each background stage (`parsing → registries → advisories → changelogs → usage → scoring → completed`) in real time over Server-Sent Events.
 
-![Progress stepper mid-run during the changelogs analysis stage at 64 percent](docs/images/03-live-progress.png)
+[![Progress stepper mid-run during the changelogs analysis stage at 64 percent](docs/images/03-live-progress.png)](docs/images/03-live-progress.png)
 
 ### Risk Matrix Cross-Filtering & Quick Wins
 Click any cell in the 4×5 **Upgrade Risk × Security Impact Matrix** to isolate high-value Quick Wins—packages with low upgrade risk that resolve known security advisories.
 
-![RiskMatrix with the Low risk and High CVE cell selected, filtering the dependency table to three Quick Win packages](docs/images/04-risk-matrix-filtering.png)
+[![RiskMatrix with the Low risk and High CVE cell selected, filtering the dependency table to three Quick Win packages](docs/images/04-risk-matrix-filtering.png)](docs/images/04-risk-matrix-filtering.png)
 
 ### Package Detail Drawer
 Inspect deterministic risk-factor explanations, breaking-change release notes with matched local symbols, security advisories, and one-click update commands.
 
-![Package detail drawer open for express showing score breakdown, breaking changes, matched symbols, and security advisories](docs/images/05-package-detail-drawer.png)
+[![Package detail drawer open for express showing score breakdown, breaking changes, matched symbols, and security advisories](docs/images/05-package-detail-drawer.png)](docs/images/05-package-detail-drawer.png)
 
 ### Report Export
 Export full or risk-filtered findings as Markdown (`.md`), standalone HTML (`.html`), or JSON (`.json`) directly from the dashboard header.
 
-![Export dropdown menu displaying minimum risk level selector and Markdown, Standalone HTML, and JSON download options](docs/images/06-export-menu.png)
+[![Export dropdown menu displaying minimum risk level selector and Markdown, Standalone HTML, and JSON download options](docs/images/06-export-menu.png)](docs/images/06-export-menu.png)
 
 ### Built-In Methodology Guide
 Review how registries, advisories, release notes, and risk scores work directly inside the app via the **How it works** view.
 
-![How it works guide page showing the five-step scan workflow and risk level explanations](docs/images/07-how-it-works.png)
+[![How it works guide page showing the five-step scan workflow and risk level explanations](docs/images/07-how-it-works.png)](docs/images/07-how-it-works.png)
 
 ## Prerequisites
 
@@ -144,11 +146,11 @@ Changes are tracked in [CHANGELOG.md](CHANGELOG.md). Merges and pushes to `main`
 | `#minor` | `minor` | `v0.2.0` |
 | `#patch` | `patch` | `v0.1.1` |
 
-Directives are case-insensitive and can appear anywhere in the commit message (e.g., `fix: handle empty lockfile #patch`). If multiple directives appear, precedence is `#major` > `#minor` > `#patch`. See [`.github/README.md`](.github/README.md) for workflow details.
+Directives are case-insensitive and can appear anywhere in the commit message (e.g., `fix: handle empty lockfile #patch`). If multiple directives appear, precedence is `#major` > `#minor` > `#patch`. See [`.github/WORKFLOWS.md`](.github/WORKFLOWS.md) for workflow details.
 
 ## Architecture, Docs & Agent Guidance
 
 - [Agent & Contributor Guide (`AGENTS.md`)](AGENTS.md)
-- [Tagger Bot & Workflows (`.github/README.md`)](.github/README.md)
+- [Tagger Bot & Workflows (`.github/WORKFLOWS.md`)](.github/WORKFLOWS.md)
 - [System Architecture](docs/architecture.md)
 - [Implementation Plan](docs/implementation-plan.md)
