@@ -1,6 +1,8 @@
 # PackageDependencyChecker
 
-A **local-first, zero-database web application** for analyzing `npm` and `NuGet` dependency manifests, checking public registries and security advisories, surfacing breaking-change signals from GitHub Releases, optionally scanning a local repository for direct usage, scoring upgrade risk deterministically, and exporting actionable reports.
+A **local-first, zero-database web application** for analyzing `npm`, `NuGet`, and `Docker` dependency manifests, checking public registries and security advisories, surfacing breaking-change signals from GitHub Releases, optionally scanning a local repository for direct usage, scoring upgrade risk deterministically, and exporting actionable reports.
+
+![DepCheck Dashboard Overview — summary KPI cards, interactive RiskMatrix, and dependency table](docs/images/01-hero-dashboard.png)
 
 ## Key Capabilities
 
@@ -15,6 +17,38 @@ A **local-first, zero-database web application** for analyzing `npm` and `NuGet`
 - **Deterministic Risk Scoring:** Computes `0–100` upgrade risk scores (`Critical`, `High`, `Medium`, `Low`) independent of CVE severity, short-circuiting up-to-date packages to `0` (`Low`), clamping upgradeable packages to `[5, 100]`, and flagging Quick Wins (`securityAdvisories.length > 0 && riskLevel === 'Low' && semVerJump !== 'None'`).
 - **Interactive Dashboard:** React + TypeScript + Vite + Tailwind CSS UI featuring summary KPI cards, a clickable 4×5 **RiskMatrix** (Upgrade Risk × Security Impact) with cross-filtering, a sortable/searchable TanStack Table, a package detail drawer, and collapsible non-fatal warnings.
 - **Report Export:** Export filtered or full results as **Markdown (`.md`)**, **standalone HTML (`.html`)**, or **JSON (`.json`)**.
+
+## Screenshots
+
+### Upload & Local Repository Discovery
+Upload manifests directly in the browser or point DepCheck at a local repository to discover `npm`, `NuGet`, and `Docker` projects automatically.
+
+![Upload panel showing Mode A drag-and-drop and Mode B discovered npm, NuGet, and Docker manifests](docs/images/02-upload-and-discovery.png)
+
+### Live Pipeline Progress
+Track each background stage (`parsing → registries → advisories → changelogs → usage → scoring → completed`) in real time over Server-Sent Events.
+
+![Progress stepper mid-run during the changelogs analysis stage at 64 percent](docs/images/03-live-progress.png)
+
+### Risk Matrix Cross-Filtering & Quick Wins
+Click any cell in the 4×5 **Upgrade Risk × Security Impact Matrix** to isolate high-value Quick Wins—packages with low upgrade risk that resolve known security advisories.
+
+![RiskMatrix with the Low risk and High CVE cell selected, filtering the dependency table to three Quick Win packages](docs/images/04-risk-matrix-filtering.png)
+
+### Package Detail Drawer
+Inspect deterministic risk-factor explanations, breaking-change release notes with matched local symbols, security advisories, and one-click update commands.
+
+![Package detail drawer open for express showing score breakdown, breaking changes, matched symbols, and security advisories](docs/images/05-package-detail-drawer.png)
+
+### Report Export
+Export full or risk-filtered findings as Markdown (`.md`), standalone HTML (`.html`), or JSON (`.json`) directly from the dashboard header.
+
+![Export dropdown menu displaying minimum risk level selector and Markdown, Standalone HTML, and JSON download options](docs/images/06-export-menu.png)
+
+### Built-In Methodology Guide
+Review how registries, advisories, release notes, and risk scores work directly inside the app via the **How it works** view.
+
+![How it works guide page showing the five-step scan workflow and risk level explanations](docs/images/07-how-it-works.png)
 
 ## Prerequisites
 
@@ -116,8 +150,5 @@ Directives are case-insensitive and can appear anywhere in the commit message (e
 
 - [Agent & Contributor Guide (`AGENTS.md`)](AGENTS.md)
 - [Tagger Bot & Workflows (`.github/README.md`)](.github/README.md)
-- [System Architecture](docs/architecture.md)
-- [Implementation Plan](docs/implementation-plan.md)
-
 - [System Architecture](docs/architecture.md)
 - [Implementation Plan](docs/implementation-plan.md)
