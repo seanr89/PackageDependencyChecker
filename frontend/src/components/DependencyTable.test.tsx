@@ -140,6 +140,7 @@ function DashboardHarness({
   const [upgradeableOnly, setUpgradeableOnly] = useState(false);
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
+  const [kevOnly, setKevOnly] = useState(false);
   const [deprecatedOnly, setDeprecatedOnly] = useState(false);
   const [staleOnly, setStaleOnly] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
@@ -153,6 +154,7 @@ function DashboardHarness({
     setUpgradeableOnly(false);
     setDirectOnly(false);
     setHasCvesOnly(false);
+    setKevOnly(false);
     setDeprecatedOnly(false);
     setStaleOnly(false);
     setArchivedOnly(false);
@@ -165,10 +167,12 @@ function DashboardHarness({
         packages={packages}
         riskTierFilter={riskTierFilter}
         quickWinsOnly={quickWinsOnly}
+        kevOnly={kevOnly}
         onToggleRiskTier={(level) =>
           setRiskTierFilter((prev) => (prev === level ? null : level))
         }
         onToggleQuickWins={() => setQuickWinsOnly((prev) => !prev)}
+        onToggleKev={() => setKevOnly((prev) => !prev)}
         canCreateGitBranch={canUpdatePackages}
         onCopyQuickWinsPr={onCopyQuickWinsPr}
         onOpenQuickWinsBranch={onOpenQuickWinsBranch}
@@ -182,6 +186,7 @@ function DashboardHarness({
         upgradeableOnly={upgradeableOnly}
         directOnly={directOnly}
         hasCvesOnly={hasCvesOnly}
+        kevOnly={kevOnly}
         deprecatedOnly={deprecatedOnly}
         staleOnly={staleOnly}
         archivedOnly={archivedOnly}
@@ -190,6 +195,7 @@ function DashboardHarness({
         onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
         onToggleDirect={() => setDirectOnly((prev) => !prev)}
         onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
+        onToggleKev={() => setKevOnly((prev) => !prev)}
         onToggleDeprecated={() => setDeprecatedOnly((prev) => !prev)}
         onToggleStale={() => setStaleOnly((prev) => !prev)}
         onToggleArchived={() => setArchivedOnly((prev) => !prev)}
@@ -197,6 +203,7 @@ function DashboardHarness({
         onClearRiskFilter={() => setRiskTierFilter(null)}
         onClearCveFilter={() => setCveSeverityFilter(null)}
         onClearQuickWins={() => setQuickWinsOnly(false)}
+        onClearKev={() => setKevOnly(false)}
         onClearAllFilters={clearAll}
         onSelectPackage={(pkg) => {
           setSelectedPackageId(pkg.id);
@@ -230,24 +237,38 @@ describe('DependencyTable & SummaryCards', () => {
     const directRow = rows[1];
     expect(within(directRow).getByText('Compatible:')).toBeInTheDocument();
     expect(within(directRow).getByText('4.2.1')).toBeInTheDocument();
-    // 3 usage hits across 2 unique files
+    // 3 usage hits across 2 unique files nested inside Upgrade Risk cell
     expect(within(directRow).getByText('2 files')).toBeInTheDocument();
 
     const transitiveRow = rows[2];
     expect(within(transitiveRow).queryByText('Compatible:')).not.toBeInTheDocument();
     expect(within(transitiveRow).getByText('Transitive')).toBeInTheDocument();
+    // Breaking changes nested inside Upgrade Risk cell
+    expect(within(transitiveRow).getByText('1 breaking')).toBeInTheDocument();
+
+    // Secondary columns are nested rather than standalone column headers
+    expect(
+      screen.queryByRole('columnheader', { name: /usage matches/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('columnheader', { name: /breaking changes/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('columnheader', { name: /^health$/i }),
+    ).not.toBeInTheDocument();
 
     // dev badge shown for quick-win-pkg
     expect(within(rows[3]).getByText('dev')).toBeInTheDocument();
   });
 
-  it('hides Usage Matches column when no package has usage locations', () => {
+  it('hides Usage Matches column and nested file badges when no package has usage locations', () => {
     const noUsage = SAMPLE_PACKAGES.map((pkg) => ({ ...pkg, usageLocations: [] }));
     render(<DashboardHarness packages={noUsage} />);
 
     expect(
       screen.queryByRole('columnheader', { name: /usage matches/i }),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText(/\d+ files?/)).not.toBeInTheDocument();
   });
 
   it('supports case-insensitive search and filter chips with empty state', async () => {
@@ -514,5 +535,102 @@ describe('DependencyTable & SummaryCards', () => {
     expect(onCopyPrDescription).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'critical-pkg' }),
     ]);
+  });
+
+  it('displays CISA KEV pill, Peak EPSS, filters by KEV, and sorts by EPSS column', async () => {
+    const user = userEvent.setup();
+    const exploitPackages: PackageAnalysisResult[] = [
+      makePkg({
+        name: 'low-epss-pkg',
+        riskScore: 60,
+        securityAdvisories: [
+          {
+            id: 'CVE-2024-0001',
+            severity: 'High',
+            summary: 'Low exploitability',
+            isKnownExploited: false,
+            epssScore: 0.052,
+            epssPercentile: 0.712,
+          },
+        ],
+      }),
+      makePkg({
+        name: 'kev-high-epss-pkg',
+        riskScore: 20,
+        riskLevel: 'Low',
+        semVerJump: 'Patch',
+        securityAdvisories: [
+          {
+            id: 'CVE-2024-9999',
+            severity: 'Medium',
+            summary: 'Actively exploited flaw',
+            isKnownExploited: true,
+            epssScore: 0.915,
+            epssPercentile: 0.996,
+            kevDateAdded: '2024-05-01',
+          },
+        ],
+      }),
+      makePkg({
+        name: 'clean-pkg',
+        riskScore: 10,
+        riskLevel: 'Low',
+        semVerJump: 'Patch',
+        securityAdvisories: [],
+      }),
+    ];
+
+    render(<DashboardHarness packages={exploitPackages} />);
+
+    // SummaryCards pills
+    const kevSummaryBtn = screen.getByRole('button', { name: /Actively Exploited \(KEV\)/i });
+    expect(kevSummaryBtn).toHaveTextContent('1');
+    expect(screen.getByText('Peak EPSS')).toBeInTheDocument();
+    expect(screen.getAllByText('91.5%').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('99.6% pct')).toBeInTheDocument();
+    expect(screen.getByText('5.2%')).toBeInTheDocument();
+
+    // EPSS header info tooltip is linked via aria-describedby and separate from sort button
+    const epssInfoBtn = screen.getByRole('button', { name: 'About EPSS scores' });
+    const tooltipId = epssInfoBtn.getAttribute('aria-describedby');
+    expect(tooltipId).toBeTruthy();
+    const tooltip = document.getElementById(tooltipId!);
+    expect(tooltip).toHaveAttribute('role', 'tooltip');
+    expect(tooltip).toHaveTextContent(/30 days/i);
+    expect(tooltip).toHaveTextContent(/Exploit Prediction Scoring System/i);
+
+    // Sort by EPSS descending (first click on unsorted column sorts desc or asc; check both)
+    const epssHeaderBtn = screen.getByRole('button', { name: 'EPSS' });
+    await user.click(epssHeaderBtn);
+    let ordered = screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => row.getAttribute('data-package-id'));
+    if (ordered[0] !== 'npm:kev-high-epss-pkg@1.0.0') {
+      await user.click(epssHeaderBtn);
+      ordered = screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => row.getAttribute('data-package-id'));
+    }
+    expect(ordered[0]).toBe('npm:kev-high-epss-pkg@1.0.0');
+    expect(ordered[1]).toBe('npm:low-epss-pkg@1.0.0');
+
+    // Toggle CISA KEV filter chip
+    const kevChip = screen.getByRole('button', { name: 'CISA KEV' });
+    await user.click(kevChip);
+    expect(screen.getByText('kev-high-epss-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('low-epss-pkg')).not.toBeInTheDocument();
+    expect(screen.queryByText('clean-pkg')).not.toBeInTheDocument();
+
+    // Remove via removable pill
+    await user.click(screen.getByRole('button', { name: 'Remove CISA KEV filter' }));
+    expect(screen.getByText('low-epss-pkg')).toBeInTheDocument();
+    expect(screen.getByText('clean-pkg')).toBeInTheDocument();
+
+    // Toggle via SummaryCards KEV pill
+    await user.click(kevSummaryBtn);
+    expect(screen.getByText('kev-high-epss-pkg')).toBeInTheDocument();
+    expect(screen.queryByText('low-epss-pkg')).not.toBeInTheDocument();
   });
 });

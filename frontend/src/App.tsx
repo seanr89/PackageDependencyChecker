@@ -68,6 +68,7 @@ export function App() {
   const [upgradeableOnly, setUpgradeableOnly] = useState(false);
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
+  const [kevOnly, setKevOnly] = useState(false);
   const [deprecatedOnly, setDeprecatedOnly] = useState(false);
   const [staleOnly, setStaleOnly] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
@@ -97,6 +98,7 @@ export function App() {
     setUpgradeableOnly(false);
     setDirectOnly(false);
     setHasCvesOnly(false);
+    setKevOnly(false);
     setDeprecatedOnly(false);
     setStaleOnly(false);
     setArchivedOnly(false);
@@ -205,6 +207,7 @@ export function App() {
     setUpgradeableOnly(false);
     setDirectOnly(false);
     setHasCvesOnly(false);
+    setKevOnly(false);
     setDeprecatedOnly(false);
     setStaleOnly(false);
     setArchivedOnly(false);
@@ -491,8 +494,10 @@ export function App() {
               packages={analysis.packages}
               riskTierFilter={riskTierFilter}
               quickWinsOnly={quickWinsOnly}
+              kevOnly={kevOnly}
               onToggleRiskTier={handleToggleRiskTier}
               onToggleQuickWins={() => setQuickWinsOnly((prev) => !prev)}
+              onToggleKev={() => setKevOnly((prev) => !prev)}
               canCreateGitBranch={Boolean(analysis.repoPath)}
               quickWinsPrCopyStatus={quickWinsPrCopyStatus}
               onCopyQuickWinsPr={() =>
@@ -522,6 +527,7 @@ export function App() {
               upgradeableOnly={upgradeableOnly}
               directOnly={directOnly}
               hasCvesOnly={hasCvesOnly}
+              kevOnly={kevOnly}
               deprecatedOnly={deprecatedOnly}
               staleOnly={staleOnly}
               archivedOnly={archivedOnly}
@@ -530,6 +536,7 @@ export function App() {
               onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
               onToggleDirect={() => setDirectOnly((prev) => !prev)}
               onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
+              onToggleKev={() => setKevOnly((prev) => !prev)}
               onToggleDeprecated={() => setDeprecatedOnly((prev) => !prev)}
               onToggleStale={() => setStaleOnly((prev) => !prev)}
               onToggleArchived={() => setArchivedOnly((prev) => !prev)}
@@ -537,6 +544,7 @@ export function App() {
               onClearRiskFilter={() => setRiskTierFilter(null)}
               onClearCveFilter={() => setCveSeverityFilter(null)}
               onClearQuickWins={() => setQuickWinsOnly(false)}
+              onClearKev={() => setKevOnly(false)}
               onClearAllFilters={handleClearAllFilters}
               onSelectPackage={handleSelectPackage}
               canUpdatePackages={Boolean(analysis.repoPath)}

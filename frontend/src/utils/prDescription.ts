@@ -9,6 +9,16 @@ export interface GeneratedPrDescription {
   body: string;
 }
 
+function formatEpssPercent(score?: number | null): string | null {
+  if (score === null || score === undefined || Number.isNaN(score)) {
+    return null;
+  }
+  if (score > 0 && score < 0.001) {
+    return '<0.1%';
+  }
+  return `${(score * 100).toFixed(1)}%`;
+}
+
 function formatEcosystemLabel(ecosystem: Ecosystem): string {
   switch (ecosystem) {
     case 'npm':
@@ -122,8 +132,11 @@ export function generatePrDescription(
       const fixedText = advisory.fixedInVersion?.trim()
         ? ` (fixed in \`${escapeCode(advisory.fixedInVersion)}\`)`
         : '';
+      const kevText = advisory.isKnownExploited === true ? ' **[CISA KEV]**' : '';
+      const epssFormatted = formatEpssPercent(advisory.epssScore);
+      const epssText = epssFormatted ? ` · EPSS ${epssFormatted}` : '';
       lines.push(
-        `- **\`${escapeCode(pkg.name)}\`** — **${advisory.severity}** ${idLabel}: ${escapeText(advisory.summary)}${fixedText}`,
+        `- **\`${escapeCode(pkg.name)}\`** — **${advisory.severity}** ${idLabel}${kevText}${epssText}: ${escapeText(advisory.summary)}${fixedText}`,
       );
     }
     lines.push('');

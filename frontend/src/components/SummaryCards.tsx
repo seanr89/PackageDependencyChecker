@@ -2,24 +2,35 @@ import {
   ArrowUpCircle,
   Check,
   Copy,
+  Flame,
   GitBranch,
   ShieldAlert,
   Sparkles,
+  TrendingUp,
 } from 'lucide-react';
 import type {
   AnalysisSummary,
   PackageAnalysisResult,
   RiskLevel,
 } from '../types/analysis';
-import { isQuickWin, RISK_LEVEL_STYLES, RISK_LEVELS } from '../utils/risk';
+import {
+  formatEpssPercent,
+  getKevPackageCount,
+  getPeakEpssScore,
+  isQuickWin,
+  RISK_LEVEL_STYLES,
+  RISK_LEVELS,
+} from '../utils/risk';
 
 export interface SummaryCardsProps {
   summary: AnalysisSummary;
   packages: PackageAnalysisResult[];
   riskTierFilter: RiskLevel | null;
   quickWinsOnly: boolean;
+  kevOnly?: boolean;
   onToggleRiskTier: (level: RiskLevel) => void;
   onToggleQuickWins: () => void;
+  onToggleKev?: () => void;
   canCreateGitBranch?: boolean;
   quickWinsPrCopyStatus?: 'idle' | 'copied' | 'error';
   onCopyQuickWinsPr?: () => void;
@@ -31,14 +42,19 @@ export function SummaryCards({
   packages,
   riskTierFilter,
   quickWinsOnly,
+  kevOnly = false,
   onToggleRiskTier,
   onToggleQuickWins,
+  onToggleKev,
   canCreateGitBranch = false,
   quickWinsPrCopyStatus = 'idle',
   onCopyQuickWinsPr,
   onOpenQuickWinsBranch,
 }: SummaryCardsProps) {
   const quickWinsCount = packages.filter(isQuickWin).length;
+  const kevPackageCount = getKevPackageCount(packages);
+  const peakEpss = getPeakEpssScore(packages);
+  const peakEpssLabel = formatEpssPercent(peakEpss);
 
   return (
     <section aria-label="Risk summary" className="space-y-4">
@@ -105,6 +121,49 @@ export function SummaryCards({
             {summary.totalCvesFixedByUpgrades}
           </span>
         </div>
+
+        {(kevPackageCount > 0 || kevOnly) && (
+          <button
+            type="button"
+            onClick={onToggleKev}
+            disabled={!onToggleKev}
+            aria-pressed={kevOnly}
+            title="Packages with CVEs listed in the CISA Known Exploited Vulnerabilities (KEV) catalog"
+            className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-medium shadow-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 ${
+              kevOnly
+                ? 'border-red-700 bg-red-700 text-white hover:bg-red-800'
+                : 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100'
+            }`}
+          >
+            <Flame
+              className={`h-4 w-4 ${kevOnly ? 'text-red-100' : 'text-red-600'}`}
+              aria-hidden="true"
+            />
+            <span>Actively Exploited (KEV)</span>
+            <span
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${
+                kevOnly
+                  ? 'bg-red-600/60 text-white'
+                  : 'bg-red-200/80 text-red-900'
+              }`}
+            >
+              {kevPackageCount}
+            </span>
+          </button>
+        )}
+
+        {peakEpssLabel !== null && (
+          <div
+            title="Highest FIRST EPSS 30-day exploitation probability across detected advisories"
+            className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-sm shadow-sm"
+          >
+            <TrendingUp className="h-4 w-4 text-amber-600" aria-hidden="true" />
+            <span className="text-slate-600">Peak EPSS</span>
+            <span className="font-bold tabular-nums text-slate-900">
+              {peakEpssLabel}
+            </span>
+          </div>
+        )}
 
         <button
           type="button"

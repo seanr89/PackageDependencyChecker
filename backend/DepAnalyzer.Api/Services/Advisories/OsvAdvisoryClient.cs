@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using DepAnalyzer.Api.Configuration;
 using DepAnalyzer.Api.Models;
 using Microsoft.Extensions.Caching.Memory;
@@ -21,6 +22,10 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
         PropertyNameCaseInsensitive = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
+
+    private static readonly Regex CveIdRegex = new(
+        @"^CVE-\d{4}-\d{4,}$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly AdvisorySeverity[] SeverityRankOrder =
     [
@@ -203,6 +208,20 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
         }
 
         // 3. Map hydrated vulnerabilities to per-package SecurityAdvisory records and compute deduplicated fix count.
+        var cveIdsByAdvisoryId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (vulnId, vuln) in hydratedVulns)
+        {
+            var cves = ExtractCveIds(vuln);
+            if (cves.Count > 0)
+            {
+                cveIdsByAdvisoryId[vuln.Id] = cves;
+                if (!string.Equals(vuln.Id, vulnId, StringComparison.OrdinalIgnoreCase))
+                {
+                    cveIdsByAdvisoryId[vulnId] = cves;
+                }
+            }
+        }
+
         var fixedAdvisoryIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < packageList.Count; i++)
         {
@@ -261,7 +280,8 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
         return new AdvisoryLookupResult(
             AdvisoriesByPackage: advisoriesByPackage,
             TotalCvesFixedByUpgrades: fixedAdvisoryIds.Count,
-            Warnings: warnings.ToList());
+            Warnings: warnings.ToList(),
+            CveIdsByAdvisoryId: cveIdsByAdvisoryId);
     }
 
     public void Dispose()
@@ -618,6 +638,39 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
     private static int GetSeverityRank(AdvisorySeverity severity) =>
         Array.IndexOf(SeverityRankOrder, severity);
 
+    private static IReadOnlyList<string> ExtractCveIds(OsvVulnerability vuln)
+    {
+        var cves = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(vuln.Id))
+        {
+            var id = vuln.Id.Trim();
+            if (CveIdRegex.IsMatch(id))
+            {
+                cves.Add(id.ToUpperInvariant());
+            }
+        }
+
+        if (vuln.Aliases is not null)
+        {
+            foreach (var alias in vuln.Aliases)
+            {
+                if (string.IsNullOrWhiteSpace(alias))
+                {
+                    continue;
+                }
+
+                var trimmed = alias.Trim();
+                if (CveIdRegex.IsMatch(trimmed))
+                {
+                    cves.Add(trimmed.ToUpperInvariant());
+                }
+            }
+        }
+
+        return cves.Count == 0 ? [] : cves.OrderBy(static c => c, StringComparer.Ordinal).ToList();
+    }
+
     private static string ExtractSummary(OsvVulnerability vuln)
     {
         if (!string.IsNullOrWhiteSpace(vuln.Summary))
@@ -851,7 +904,8 @@ public sealed class OsvAdvisoryClient : IAdvisoryClient, IDisposable
         [property: JsonPropertyName("severity")] IReadOnlyList<OsvSeverityEntry>? Severity,
         [property: JsonPropertyName("database_specific")] OsvDatabaseSpecific? DatabaseSpecific,
         [property: JsonPropertyName("references")] IReadOnlyList<OsvReference>? References,
-        [property: JsonPropertyName("affected")] IReadOnlyList<OsvAffected>? Affected);
+        [property: JsonPropertyName("affected")] IReadOnlyList<OsvAffected>? Affected,
+        [property: JsonPropertyName("aliases")] IReadOnlyList<string>? Aliases = null);
 
     private sealed record OsvSeverityEntry(
         [property: JsonPropertyName("type")] string? Type,

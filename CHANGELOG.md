@@ -14,6 +14,7 @@ Releases are automatically tagged on merges to `main` via [`.github/workflows/se
 ## [Unreleased]
 
 ### Added
+- CISA Known Exploited Vulnerabilities (KEV) and FIRST EPSS exploitability enrichment for OSV security advisories (via CVE IDs and aliases), with local caching, non-fatal offline degradation (`KEV_FEED_UNAVAILABLE`, `EPSS_LOOKUP_FAILED`), strictly unchanged upgrade risk scoring, KEV/EPSS UI indicators, filter chip, sortable EPSS column, and Markdown/HTML/JSON report support (#40).
 - One-click **Create Quick Wins Branch** Git workflow (for Mode B local Git repositories with dirty-tree warnings, safe branch validation, scoped commits, and automatic rollback if nothing changed — never pushing automatically) and **Copy PR Description** Markdown generator for Quick Wins or any selected packages (#45).
 - Package health signals across npm and NuGet scans: deprecation notices (with replacement guidance), configurable staleness detection (`StaleThresholdMonths`, default 24 months), GitHub repository archive status, and OpenSSF Scorecard scores with caching and graceful degradation (`SCORECARD_UNAVAILABLE`). Surfaced in `DependencyTable` (with `Deprecated`, `Stale`, and `Archived` filter chips), `PackageDetailDrawer`, and Markdown/HTML/JSON report exports (#42).
 - Copyable manual CLI upgrade command bar (`npm`, `NuGet`, and `Docker`) alongside the **Update to `<version>`** action in `PackageDetailDrawer`, including clipboard copy feedback, shell quoting, and contextual notes for transitive and Dockerfile updates (#31).

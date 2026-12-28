@@ -25,7 +25,9 @@ export type WarningCode =
   | 'USAGE_SCAN_SKIPPED'
   | 'USAGE_SCAN_TRUNCATED'
   | 'INVALID_MANIFEST_PART'
-  | 'SCORECARD_UNAVAILABLE';
+  | 'SCORECARD_UNAVAILABLE'
+  | 'KEV_FEED_UNAVAILABLE'
+  | 'EPSS_LOOKUP_FAILED';
 
 export interface AnalysisWarning {
   code: WarningCode;
@@ -131,6 +133,10 @@ export interface SecurityAdvisory {
   summary: string;
   fixedInVersion?: string;
   referenceUrl?: string;
+  isKnownExploited?: boolean | null;
+  epssScore?: number | null;
+  epssPercentile?: number | null;
+  kevDateAdded?: string | null;
 }
 
 export interface BreakingChangeItem {

@@ -37,6 +37,22 @@ builder.Services.AddHttpClient(RegistryHttpClientNames.NuGet)
     });
 builder.Services.AddHttpClient(RegistryHttpClientNames.Docker);
 builder.Services.AddHttpClient(OsvAdvisoryClient.HttpClientName);
+builder.Services.AddHttpClient(ExploitabilityEnrichmentClient.KevHttpClientName, client =>
+    {
+        client.Timeout = TimeSpan.FromSeconds(20);
+    })
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+    {
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+    });
+builder.Services.AddHttpClient(ExploitabilityEnrichmentClient.EpssHttpClientName, client =>
+    {
+        client.Timeout = TimeSpan.FromSeconds(20);
+    })
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+    {
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+    });
 builder.Services.AddHttpClient(GitHubChangelogAnalyzer.HttpClientName);
 builder.Services.AddHttpClient(PackageHealthAnalyzer.ScorecardHttpClientName);
 builder.Services.AddProblemDetails();
@@ -48,6 +64,7 @@ builder.Services.AddSingleton<IRegistryClient, NpmRegistryClient>();
 builder.Services.AddSingleton<IRegistryClient, NuGetRegistryClient>();
 builder.Services.AddSingleton<IRegistryClient, DockerRegistryClient>();
 builder.Services.AddSingleton<IAdvisoryClient, OsvAdvisoryClient>();
+builder.Services.AddSingleton<IAdvisoryEnrichmentClient, ExploitabilityEnrichmentClient>();
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
 builder.Services.AddSingleton<IPackageHealthAnalyzer, PackageHealthAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using DepAnalyzer.Api.Models;
 
@@ -67,8 +68,12 @@ public static class PrDescriptionGenerator
                 var fixedText = !string.IsNullOrWhiteSpace(adv.FixedInVersion)
                     ? $" (fixed in `{EscapeCode(adv.FixedInVersion)}`)"
                     : string.Empty;
+                var kevText = adv.IsKnownExploited == true ? " **[CISA KEV]**" : string.Empty;
+                var epssText = adv.EpssScore.HasValue
+                    ? $" · EPSS {FormatEpssPercent(adv.EpssScore.Value)}"
+                    : string.Empty;
                 sb.AppendLine(
-                    $"- **`{EscapeCode(pkg.Name)}`** — **{adv.Severity}** {idLabel}: {EscapeText(adv.Summary)}{fixedText}");
+                    $"- **`{EscapeCode(pkg.Name)}`** — **{adv.Severity}** {idLabel}{kevText}{epssText}: {EscapeText(adv.Summary)}{fixedText}");
             }
             sb.AppendLine();
         }
@@ -159,6 +164,11 @@ public static class PrDescriptionGenerator
 
         return new GeneratedPrDescription(title, sb.ToString());
     }
+
+    private static string FormatEpssPercent(double score) =>
+        score > 0.0 && score < 0.001
+            ? "<0.1%"
+            : $"{(score * 100.0).ToString("0.0", CultureInfo.InvariantCulture)}%";
 
     private static string FormatEcosystemLabel(Ecosystem ecosystem) => ecosystem switch
     {

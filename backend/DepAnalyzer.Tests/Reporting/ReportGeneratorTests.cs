@@ -116,6 +116,52 @@ public sealed class ReportGeneratorTests : IClassFixture<WebApplicationFactory<P
     }
 
     [Fact]
+    public void GenerateReports_WithKevAndEpss_IncludesExploitabilitySignalsAndHtmlEncodes()
+    {
+        var baseFixture = CreateFullFixture();
+        var packages = baseFixture.Packages.Select(pkg => pkg.Name == "qs"
+            ? pkg with
+            {
+                SecurityAdvisories =
+                [
+                    new SecurityAdvisory(
+                        Id: "GHSA-quick-0001",
+                        Severity: AdvisorySeverity.Medium,
+                        Summary: "Exploited advisory",
+                        FixedInVersion: "6.11.2",
+                        IsKnownExploited: true,
+                        EpssScore: 0.875,
+                        EpssPercentile: 0.992,
+                        KevDateAdded: "2024-03-15<script>alert(1)</script>")
+                ]
+            }
+            : pkg).ToList();
+        var analysis = baseFixture with { Packages = packages };
+
+        var md = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Markdown).Content);
+        Assert.Contains("| Known Exploited (CISA KEV) | 1 |", md);
+        Assert.Contains("CISA KEV", md);
+        Assert.Contains("EPSS: 87.5% (99.2% pct)", md);
+
+        var html = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Html).Content);
+        Assert.Contains("Known Exploited (KEV)", html);
+        Assert.Contains("badge-kev", html);
+        Assert.Contains("EPSS 87.5% (99.2% pct)", html);
+        Assert.Contains("2024-03-15&lt;script&gt;alert(1)&lt;/script&gt;", html);
+        Assert.DoesNotContain("<script>alert(1)</script>", html);
+
+        var json = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Json).Content);
+        using var doc = JsonDocument.Parse(json);
+        var qsAdv = doc.RootElement.GetProperty("packages")
+            .EnumerateArray()
+            .First(p => p.GetProperty("name").GetString() == "qs")
+            .GetProperty("securityAdvisories")[0];
+        Assert.True(qsAdv.GetProperty("isKnownExploited").GetBoolean());
+        Assert.Equal(0.875, qsAdv.GetProperty("epssScore").GetDouble());
+        Assert.Equal(0.992, qsAdv.GetProperty("epssPercentile").GetDouble());
+    }
+
+    [Fact]
     public void GenerateJson_WithFullFixtureAndFilter_PreservesCamelCaseAndSummaryContext()
     {
         var analysis = CreateFullFixture();

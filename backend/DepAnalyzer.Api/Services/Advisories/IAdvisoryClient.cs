@@ -13,7 +13,8 @@ public sealed record AdvisoryPackageQuery(
 public sealed record AdvisoryLookupResult(
     IReadOnlyDictionary<string, IReadOnlyList<SecurityAdvisory>> AdvisoriesByPackage,
     int TotalCvesFixedByUpgrades,
-    IReadOnlyList<AnalysisWarning> Warnings);
+    IReadOnlyList<AnalysisWarning> Warnings,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? CveIdsByAdvisoryId = null);
 
 public interface IAdvisoryClient
 {

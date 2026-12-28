@@ -100,6 +100,7 @@ public sealed class AnalysisJobRunner : BackgroundService
         var parsers = services.GetServices<IManifestParser>().ToList();
         var registryClients = services.GetServices<IRegistryClient>().ToList();
         var advisoryClient = services.GetRequiredService<IAdvisoryClient>();
+        var advisoryEnrichmentClient = services.GetService<IAdvisoryEnrichmentClient>();
         var changelogAnalyzer = services.GetRequiredService<IChangelogAnalyzer>();
         var healthAnalyzer = services.GetService<IPackageHealthAnalyzer>();
         var scoringEngine = services.GetRequiredService<IRiskScoringEngine>();
@@ -246,6 +247,32 @@ public sealed class AnalysisJobRunner : BackgroundService
             .QueryAdvisoriesAsync(advisoryQueries, cancellationToken)
             .ConfigureAwait(false);
         warnings.AddRange(advisoryResult.Warnings);
+
+        var advisoriesByPackage = new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(
+            dependencies.Count,
+            StringComparer.Ordinal);
+        foreach (var dep in dependencies)
+        {
+            var queriedAdvisories = advisoryResult.AdvisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
+                ? foundAdvisories
+                : [];
+            advisoriesByPackage[dep.Id] = dep.InitialAdvisories is { Count: > 0 }
+                ? [.. dep.InitialAdvisories, .. queriedAdvisories]
+                : queriedAdvisories;
+        }
+
+        if (advisoryEnrichmentClient is not null)
+        {
+            var enrichmentResult = await advisoryEnrichmentClient
+                .EnrichAsync(advisoriesByPackage, advisoryResult.CveIdsByAdvisoryId, cancellationToken)
+                .ConfigureAwait(false);
+            warnings.AddRange(enrichmentResult.Warnings);
+
+            foreach (var (pkgKey, enrichedList) in enrichmentResult.AdvisoriesByPackage)
+            {
+                advisoriesByPackage[pkgKey] = enrichedList;
+            }
+        }
 
         EmitProgress(
             request.AnalysisId,
@@ -429,12 +456,9 @@ public sealed class AnalysisJobRunner : BackgroundService
         foreach (var dep in dependencies)
         {
             var reg = registryByKey[dep.Id];
-            var queriedAdvisories = advisoryResult.AdvisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
+            var advisories = advisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
                 ? foundAdvisories
                 : [];
-            IReadOnlyList<SecurityAdvisory> advisories = dep.InitialAdvisories is { Count: > 0 }
-                ? [.. dep.InitialAdvisories, .. queriedAdvisories]
-                : queriedAdvisories;
             var changelog = changelogResult.ResultsByPackage.TryGetValue(dep.Id, out var foundChangelog)
                 ? foundChangelog
                 : null;

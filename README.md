@@ -2,7 +2,7 @@
 
 A **local-first, zero-database web application** for analyzing `npm`, `NuGet`, and `Docker` dependency manifests, checking public registries and security advisories, surfacing breaking-change signals from GitHub Releases, optionally scanning a local repository for direct usage, scoring upgrade risk deterministically, and exporting actionable reports.
 
-[![DepCheck Dashboard Overview — summary KPI cards, interactive RiskMatrix, and dependency table](docs/images/01-hero-dashboard.png)](docs/images/01-hero-dashboard.png)
+[![DepCheck Dashboard Overview — summary KPI cards, KEV/EPSS pills, interactive RiskMatrix, and compacted dependency table](docs/images/01-hero-dashboard.png)](docs/images/01-hero-dashboard.png)
 
 ## Key Capabilities
 
@@ -14,8 +14,9 @@ A **local-first, zero-database web application** for analyzing `npm`, `NuGet`, a
   - **Mode A (Manifest Upload):** Upload manifest files directly in the browser for registry, advisory, and changelog analysis.
   - **Mode B (Local Repo Discovery & Usage Scan):** Point the analyzer at a local repository path to discover manifests (`POST /api/repo/discover`) and scan source files for direct imports/`using` statements and matched breaking-change symbols.
 - **Async Pipeline with Live SSE Progress** ([screenshot](#live-pipeline-progress)): Analysis jobs run in the background (`202 Accepted`) and stream stage progress (`parsing → registries → advisories → changelogs → usage → scoring → completed`) over Server-Sent Events.
-- **Deterministic Risk Scoring:** Computes `0–100` upgrade risk scores (`Critical`, `High`, `Medium`, `Low`) independent of CVE severity, short-circuiting up-to-date packages to `0` (`Low`), clamping upgradeable packages to `[5, 100]`, and flagging Quick Wins (`securityAdvisories.length > 0 && riskLevel === 'Low' && semVerJump !== 'None'`).
-- **Interactive Dashboard** ([RiskMatrix](#risk-matrix-cross-filtering--quick-wins), [detail drawer](#package-detail-drawer)): React + TypeScript + Vite + Tailwind CSS UI featuring summary KPI cards, a clickable 4×5 **RiskMatrix** (Upgrade Risk × Security Impact) with cross-filtering, a sortable/searchable TanStack Table, a package detail drawer, and collapsible non-fatal warnings.
+- **Deterministic Risk Scoring:** Computes `0–100` upgrade risk scores (`Critical`, `High`, `Medium`, `Low`) independent of CVE severity and exploitability signals, short-circuiting up-to-date packages to `0` (`Low`), clamping upgradeable packages to `[5, 100]`, and flagging Quick Wins (`securityAdvisories.length > 0 && riskLevel === 'Low' && semVerJump !== 'None'`).
+- **Exploitability & Package Health Signals:** Enriches OSV advisories with **CISA KEV** (actively exploited CVEs) and **FIRST EPSS** (30-day exploitation probability and percentile) alongside package deprecation notices, staleness detection, GitHub archive status, and **OpenSSF Scorecard** ratings — cached locally with graceful non-fatal warnings if feeds are unreachable.
+- **Interactive Dashboard** ([RiskMatrix](#risk-matrix-cross-filtering--quick-wins), [detail drawer](#package-detail-drawer)): React + TypeScript + Vite + Tailwind CSS UI featuring summary KPI cards (with KEV and Peak EPSS pills), a clickable 4×5 **RiskMatrix** (Upgrade Risk × Security Impact) with cross-filtering, a compact 7-column sortable/searchable TanStack Table (with nested health, breaking-change, and usage badges plus an `EPSS` tooltip), a package detail drawer, and collapsible non-fatal warnings.
 - **Report Export** ([screenshot](#report-export)): Export filtered or full results as **Markdown (`.md`)**, **standalone HTML (`.html`)**, or **JSON (`.json`)**.
 
 ## Screenshots
@@ -35,12 +36,12 @@ Track each background stage (`parsing → registries → advisories → changelo
 ### Risk Matrix Cross-Filtering & Quick Wins
 Click any cell in the 4×5 **Upgrade Risk × Security Impact Matrix** to isolate high-value Quick Wins—packages with low upgrade risk that resolve known security advisories.
 
-[![RiskMatrix with the Low risk and High CVE cell selected, filtering the dependency table to three Quick Win packages](docs/images/04-risk-matrix-filtering.png)](docs/images/04-risk-matrix-filtering.png)
+[![RiskMatrix with the Low risk and High CVE cell selected, filtering the compact dependency table to three Quick Win packages with EPSS scores and Scorecard badges](docs/images/04-risk-matrix-filtering.png)](docs/images/04-risk-matrix-filtering.png)
 
 ### Package Detail Drawer
-Inspect deterministic risk-factor explanations, breaking-change release notes with matched local symbols, security advisories, and one-click update commands.
+Inspect deterministic risk-factor explanations, package health and OpenSSF Scorecard ratings, breaking-change release notes with matched local symbols, security advisories with CISA KEV and FIRST EPSS details, and one-click update commands.
 
-[![Package detail drawer open for express showing score breakdown, breaking changes, matched symbols, and security advisories](docs/images/05-package-detail-drawer.png)](docs/images/05-package-detail-drawer.png)
+[![Package detail drawer open for express showing CISA KEV badge, OpenSSF Scorecard, breaking changes, matched symbols, and security advisories with EPSS probability](docs/images/05-package-detail-drawer.png)](docs/images/05-package-detail-drawer.png)
 
 ### Report Export
 Export full or risk-filtered findings as Markdown (`.md`), standalone HTML (`.html`), or JSON (`.json`) directly from the dashboard header.
@@ -48,9 +49,9 @@ Export full or risk-filtered findings as Markdown (`.md`), standalone HTML (`.ht
 [![Export dropdown menu displaying minimum risk level selector and Markdown, Standalone HTML, and JSON download options](docs/images/06-export-menu.png)](docs/images/06-export-menu.png)
 
 ### Built-In Methodology Guide
-Review how registries, advisories, release notes, and risk scores work directly inside the app via the **How it works** view.
+Review how registries, advisories, CISA KEV, FIRST EPSS, OpenSSF Scorecard, release notes, and risk scores work directly inside the app via the **How it works** view.
 
-[![How it works guide page showing the five-step scan workflow and risk level explanations](docs/images/07-how-it-works.png)](docs/images/07-how-it-works.png)
+[![How it works guide page showing the five-step scan workflow, risk levels, score breakdown, and exploitability and supply-chain signal explanations](docs/images/07-how-it-works.png)](docs/images/07-how-it-works.png)
 
 ## Prerequisites
 

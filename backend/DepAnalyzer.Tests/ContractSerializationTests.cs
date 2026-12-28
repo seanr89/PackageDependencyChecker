@@ -78,7 +78,9 @@ public sealed class ContractSerializationTests
             (WarningCode.UsageScanSkipped, "USAGE_SCAN_SKIPPED"),
             (WarningCode.UsageScanTruncated, "USAGE_SCAN_TRUNCATED"),
             (WarningCode.InvalidManifestPart, "INVALID_MANIFEST_PART"),
-            (WarningCode.ScorecardUnavailable, "SCORECARD_UNAVAILABLE")
+            (WarningCode.ScorecardUnavailable, "SCORECARD_UNAVAILABLE"),
+            (WarningCode.KevFeedUnavailable, "KEV_FEED_UNAVAILABLE"),
+            (WarningCode.EpssLookupFailed, "EPSS_LOOKUP_FAILED")
         });
 
         AssertEnumValues(new (ReportFormat Value, string Literal)[]
@@ -133,7 +135,11 @@ public sealed class ContractSerializationTests
                             Severity: AdvisorySeverity.High,
                             Summary: "Improper handling of exceptional conditions",
                             FixedInVersion: "13.0.1",
-                            ReferenceUrl: "https://osv.dev/vulnerability/GHSA-5crp-9r3c-p9vr")
+                            ReferenceUrl: "https://osv.dev/vulnerability/GHSA-5crp-9r3c-p9vr",
+                            IsKnownExploited: true,
+                            EpssScore: 0.875,
+                            EpssPercentile: 0.992,
+                            KevDateAdded: "2024-03-15")
                     ],
                     BreakingChanges:
                     [
@@ -190,6 +196,11 @@ public sealed class ContractSerializationTests
         Assert.Equal("runtime", pkg.GetProperty("scope").GetString());
         Assert.Equal("High", pkg.GetProperty("riskLevel").GetString());
         Assert.Equal("High", pkg.GetProperty("securityAdvisories")[0].GetProperty("severity").GetString());
+        var advisory = pkg.GetProperty("securityAdvisories")[0];
+        Assert.True(advisory.GetProperty("isKnownExploited").GetBoolean());
+        Assert.Equal(0.875, advisory.GetProperty("epssScore").GetDouble());
+        Assert.Equal(0.992, advisory.GetProperty("epssPercentile").GetDouble());
+        Assert.Equal("2024-03-15", advisory.GetProperty("kevDateAdded").GetString());
 
         var health = pkg.GetProperty("health");
         Assert.True(health.GetProperty("isDeprecated").GetBoolean());
@@ -216,6 +227,7 @@ public sealed class ContractSerializationTests
         Assert.Equal(1, roundTripped.Summary.RiskCounts[RiskLevel.High]);
         Assert.Equal(original.Packages[0].Id, roundTripped.Packages[0].Id);
         Assert.Equal(original.Packages[0].LatestCompatibleVersion, roundTripped.Packages[0].LatestCompatibleVersion);
+        Assert.Equal(original.Packages[0].SecurityAdvisories[0], roundTripped.Packages[0].SecurityAdvisories[0]);
         Assert.Equal(original.Packages[0].Health, roundTripped.Packages[0].Health);
         Assert.Equal(original.Warnings[0], roundTripped.Warnings[0]);
     }

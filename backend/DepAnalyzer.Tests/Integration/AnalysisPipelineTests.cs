@@ -564,7 +564,8 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         IChangelogAnalyzer changelogAnalyzer,
         IRepoDiscoveryService? repoDiscoveryService = null,
         IUsageScanner? usageScanner = null,
-        IPackageHealthAnalyzer? healthAnalyzer = null)
+        IPackageHealthAnalyzer? healthAnalyzer = null,
+        IAdvisoryEnrichmentClient? advisoryEnrichmentClient = null)
     {
         return _baseFactory.WithWebHostBuilder(builder =>
         {
@@ -572,6 +573,7 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
             {
                 services.RemoveAll<IRegistryClient>();
                 services.RemoveAll<IAdvisoryClient>();
+                services.RemoveAll<IAdvisoryEnrichmentClient>();
                 services.RemoveAll<IChangelogAnalyzer>();
                 services.RemoveAll<IPackageHealthAnalyzer>();
                 services.RemoveAll<IRepoDiscoveryService>();
@@ -579,6 +581,8 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
 
                 services.AddSingleton(registryClient);
                 services.AddSingleton(advisoryClient);
+                services.AddSingleton<IAdvisoryEnrichmentClient>(
+                    advisoryEnrichmentClient ?? new FakeAdvisoryEnrichmentClient());
                 services.AddSingleton(changelogAnalyzer);
                 services.AddSingleton<IPackageHealthAnalyzer>(
                     healthAnalyzer ?? new FakePackageHealthAnalyzer());
@@ -824,6 +828,107 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         Assert.True(lodash.Health.IsArchived);
         Assert.Equal(5.2, lodash.Health.OpenSsfScore);
         Assert.Equal(published, lodash.Health.PublishedAtUtc);
+    }
+
+    [Fact]
+    public async Task Upload_EnrichesAdvisoriesWithKevAndEpss_WithoutChangingRiskScore()
+    {
+        using var factory = CreateFactoryWithFakes(
+            registryClient: new FakeRegistryClient(
+                Ecosystem.Npm,
+                queries => new RegistryBatchResult(
+                    queries.ToDictionary(
+                        q => q.PackageKey,
+                        q => q.Name == "lodash"
+                            ? new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: "4.17.21",
+                                LatestCompatibleVersion: "4.17.21",
+                                IsRuntimeCompatible: true)
+                            : new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: q.CurrentVersion,
+                                LatestCompatibleVersion: q.CurrentVersion,
+                                IsRuntimeCompatible: true)),
+                    [])),
+            advisoryClient: new FakeAdvisoryClient(queries =>
+            {
+                var lodash = queries.First(q => q.Name == "lodash");
+                return new AdvisoryLookupResult(
+                    new Dictionary<string, IReadOnlyList<SecurityAdvisory>>
+                    {
+                        [lodash.PackageKey] =
+                        [
+                            new SecurityAdvisory(
+                                "GHSA-test-kev",
+                                AdvisorySeverity.High,
+                                "Prototype pollution",
+                                FixedInVersion: "4.17.21")
+                        ]
+                    },
+                    TotalCvesFixedByUpgrades: 1,
+                    Warnings: [],
+                    CveIdsByAdvisoryId: new Dictionary<string, IReadOnlyList<string>>
+                    {
+                        ["GHSA-test-kev"] = ["CVE-2021-23337"]
+                    });
+            }),
+            changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                new Dictionary<string, PackageChangelogResult>(), [])),
+            advisoryEnrichmentClient: new FakeAdvisoryEnrichmentClient((advisories, aliases) =>
+            {
+                Assert.NotNull(aliases);
+                Assert.Equal(["CVE-2021-23337"], aliases["GHSA-test-kev"]);
+                var updated = advisories.ToDictionary(
+                    kvp => kvp.Key,
+                    kvp => (IReadOnlyList<SecurityAdvisory>)kvp.Value.Select(a => a.Id == "GHSA-test-kev"
+                        ? a with
+                        {
+                            IsKnownExploited = true,
+                            EpssScore = 0.88,
+                            EpssPercentile = 0.99,
+                            KevDateAdded = "2024-05-10"
+                        }
+                        : a).ToList(),
+                    StringComparer.Ordinal);
+                return new AdvisoryEnrichmentResult(updated, []);
+            }));
+
+        using var client = factory.CreateClient();
+        using var form = CreateMultipartForm(
+            ("package.json", SamplePackageJson),
+            ("package-lock.json", SamplePackageLockJson));
+
+        using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+        var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+        await WaitForCompletionAsync(client, accepted.ResultUrl);
+        using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+        var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+        var lodash = Assert.Single(analysis.Packages, p => p.Name == "lodash");
+        // Direct runtime patch jump = 5 + 15 = 20 (Low), unaffected by KEV/EPSS
+        Assert.Equal(20, lodash.RiskScore);
+        Assert.Equal(RiskLevel.Low, lodash.RiskLevel);
+        var adv = Assert.Single(lodash.SecurityAdvisories);
+        Assert.True(adv.IsKnownExploited);
+        Assert.Equal(0.88, adv.EpssScore);
+        Assert.Equal(0.99, adv.EpssPercentile);
+        Assert.Equal("2024-05-10", adv.KevDateAdded);
+    }
+
+    private sealed class FakeAdvisoryEnrichmentClient(
+        Func<IReadOnlyDictionary<string, IReadOnlyList<SecurityAdvisory>>, IReadOnlyDictionary<string, IReadOnlyList<string>>?, AdvisoryEnrichmentResult>? handler = null)
+        : IAdvisoryEnrichmentClient
+    {
+        public Task<AdvisoryEnrichmentResult> EnrichAsync(
+            IReadOnlyDictionary<string, IReadOnlyList<SecurityAdvisory>> advisoriesByPackage,
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? cveIdsByAdvisoryId = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(handler is not null
+                ? handler(advisoriesByPackage, cveIdsByAdvisoryId)
+                : new AdvisoryEnrichmentResult(advisoriesByPackage, []));
     }
 
     private sealed class FakePackageHealthAnalyzer(
