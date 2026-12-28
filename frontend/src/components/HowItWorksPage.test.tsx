@@ -17,11 +17,18 @@ describe('HowItWorksPage', () => {
     expect(screen.getByText(/api\.nuget\.org/i)).toBeInTheDocument();
     expect(screen.getByText(/api\.osv\.dev/i)).toBeInTheDocument();
     expect(screen.getByText(/api\.github\.com/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/api\.securityscorecards\.dev/i).length).toBeGreaterThanOrEqual(1);
 
     expect(screen.getByText('Low Risk')).toBeInTheDocument();
     expect(screen.getByText('Medium Risk')).toBeInTheDocument();
     expect(screen.getByText('High Risk')).toBeInTheDocument();
     expect(screen.getByText('Critical Risk')).toBeInTheDocument();
+
+    expect(screen.getByText(/Exploit Prediction Scoring System/i)).toBeInTheDocument();
+    expect(screen.getByText(/30 days/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/CISA KEV/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/OpenSSF Scorecard/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/0 to 10/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /back to scanner/i }));
     expect(onBack).toHaveBeenCalledTimes(1);

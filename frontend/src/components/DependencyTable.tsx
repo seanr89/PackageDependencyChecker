@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   createColumnHelper,
   flexRender,
@@ -19,6 +19,7 @@ import {
   Copy,
   FileCode2,
   GitBranch,
+  Info,
   Loader2,
   PackageSearch,
   Search,
@@ -31,15 +32,20 @@ import {
   ADVISORY_SEVERITY_STYLES,
   type CveSeverityBucket,
   filterPackages,
+  formatEpssPercent,
+  formatEpssPercentile,
   formatPublishedDate,
-  getHealthSortValue,
+  getEpssBadgeStyle,
   getHighestAdvisorySeverity,
+  getMaxEpssAdvisory,
+  getMaxEpssScore,
   getScorecardBadgeStyle,
   getSecurityImpactSortValue,
   getSemVerJumpSortValue,
   getUsageFileCount,
   hasActiveFilters,
   hasCompatibleSteppingStone,
+  hasKevAdvisory,
   hasPackageHealthSignals,
   isQuickWin,
   RISK_LEVEL_STYLES,
@@ -55,6 +61,7 @@ export interface DependencyTableProps {
   upgradeableOnly: boolean;
   directOnly: boolean;
   hasCvesOnly: boolean;
+  kevOnly?: boolean;
   deprecatedOnly?: boolean;
   staleOnly?: boolean;
   archivedOnly?: boolean;
@@ -63,6 +70,7 @@ export interface DependencyTableProps {
   onToggleUpgradeable: () => void;
   onToggleDirect: () => void;
   onToggleHasCves: () => void;
+  onToggleKev?: () => void;
   onToggleDeprecated?: () => void;
   onToggleStale?: () => void;
   onToggleArchived?: () => void;
@@ -70,6 +78,7 @@ export interface DependencyTableProps {
   onClearRiskFilter: () => void;
   onClearCveFilter: () => void;
   onClearQuickWins: () => void;
+  onClearKev?: () => void;
   onClearAllFilters: () => void;
   onSelectPackage: (pkg: PackageAnalysisResult) => void;
   canUpdatePackages?: boolean;
@@ -104,6 +113,7 @@ export function DependencyTable({
   upgradeableOnly,
   directOnly,
   hasCvesOnly,
+  kevOnly = false,
   deprecatedOnly = false,
   staleOnly = false,
   archivedOnly = false,
@@ -112,6 +122,7 @@ export function DependencyTable({
   onToggleUpgradeable,
   onToggleDirect,
   onToggleHasCves,
+  onToggleKev,
   onToggleDeprecated,
   onToggleStale,
   onToggleArchived,
@@ -119,6 +130,7 @@ export function DependencyTable({
   onClearRiskFilter,
   onClearCveFilter,
   onClearQuickWins,
+  onClearKev,
   onClearAllFilters,
   onSelectPackage,
   canUpdatePackages = false,
@@ -131,6 +143,7 @@ export function DependencyTable({
   const [sorting, setSorting] = useState<SortingState>(DEFAULT_SORT);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
+  const epssTooltipId = useId();
 
   const filters = useMemo(
     () => ({
@@ -141,6 +154,7 @@ export function DependencyTable({
       upgradeableOnly,
       directOnly,
       hasCvesOnly,
+      kevOnly,
       deprecatedOnly,
       staleOnly,
       archivedOnly,
@@ -153,6 +167,7 @@ export function DependencyTable({
       upgradeableOnly,
       directOnly,
       hasCvesOnly,
+      kevOnly,
       deprecatedOnly,
       staleOnly,
       archivedOnly,
@@ -167,12 +182,8 @@ export function DependencyTable({
   );
 
   // Determine optional column visibility from the full package list so columns do not flicker under filters.
-  const showUsageColumn = useMemo(
-    () => packages.some((pkg) => pkg.usageLocations.length > 0),
-    [packages],
-  );
-  const showHealthColumn = useMemo(
-    () => packages.some((pkg) => hasPackageHealthSignals(pkg)),
+  const showEpssColumn = useMemo(
+    () => packages.some((pkg) => hasKevAdvisory(pkg) || getMaxEpssScore(pkg) !== null),
     [packages],
   );
 
@@ -306,12 +317,14 @@ export function DependencyTable({
       }),
       columnHelper.accessor('name', {
         id: 'name',
-        header: 'Package Name',
+        header: 'Package',
         cell: (info) => {
           const pkg = info.row.original;
           const quickWin = isQuickWin(pkg);
+          const health = pkg.health;
+          const publishedLabel = formatPublishedDate(health?.publishedAtUtc);
           return (
-            <div className="min-w-[180px] space-y-1">
+            <div className="min-w-[150px] max-w-[280px] space-y-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-sm font-semibold text-slate-900">
                   {pkg.name}
@@ -326,7 +339,7 @@ export function DependencyTable({
                   </span>
                 )}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
                 <span
                   className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset ${
                     pkg.isDirect
@@ -341,18 +354,58 @@ export function DependencyTable({
                     {pkg.scope}
                   </span>
                 )}
+                {health && hasPackageHealthSignals(pkg) && (
+                  <>
+                    {health.isDeprecated && (
+                      <span
+                        className="inline-flex items-center rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20"
+                        title={health.deprecationMessage ?? 'Deprecated package'}
+                      >
+                        Deprecated
+                      </span>
+                    )}
+                    {health.isArchived === true && (
+                      <span
+                        className="inline-flex items-center rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-inset ring-slate-400/30"
+                        title="GitHub repository is archived"
+                      >
+                        Archived
+                      </span>
+                    )}
+                    {health.isStale && (
+                      <span
+                        className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20"
+                        title={
+                          publishedLabel
+                            ? `Last published ${publishedLabel}`
+                            : 'Package has not published a release recently'
+                        }
+                      >
+                        Stale
+                      </span>
+                    )}
+                    {health.openSsfScore !== null && health.openSsfScore !== undefined && (
+                      <span
+                        className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-inset ${getScorecardBadgeStyle(health.openSsfScore)}`}
+                        title={`OpenSSF Scorecard: ${health.openSsfScore.toFixed(1)}/10`}
+                      >
+                        Scorecard {health.openSsfScore.toFixed(1)}/10
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
-              {pkg.health?.isDeprecated && (
+              {health?.isDeprecated && (
                 <p
                   className="max-w-xs truncate text-[11px] font-medium text-rose-700"
-                  title={pkg.health.deprecationMessage ?? 'Deprecated package'}
+                  title={health.deprecationMessage ?? 'Deprecated package'}
                 >
-                  Deprecated: {pkg.health.deprecationMessage ?? 'This package is deprecated.'}
-                  {pkg.health.alternatePackage &&
-                  !(pkg.health.deprecationMessage ?? '')
+                  Deprecated: {health.deprecationMessage ?? 'This package is deprecated.'}
+                  {health.alternatePackage &&
+                  !(health.deprecationMessage ?? '')
                     .toLowerCase()
-                    .includes(pkg.health.alternatePackage.toLowerCase())
-                    ? ` · Use ${pkg.health.alternatePackage}`
+                    .includes(health.alternatePackage.toLowerCase())
+                    ? ` · Use ${health.alternatePackage}`
                     : ''}
                 </p>
               )}
@@ -362,7 +415,7 @@ export function DependencyTable({
       }),
       columnHelper.accessor((row) => getSemVerJumpSortValue(row), {
         id: 'versionDelta',
-        header: 'Version Delta',
+        header: 'Version',
         cell: (info) => {
           const pkg = info.row.original;
           const isUpToDate =
@@ -370,8 +423,8 @@ export function DependencyTable({
           const showCompatible = hasCompatibleSteppingStone(pkg);
 
           return (
-            <div className="min-w-[170px] space-y-1">
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+            <div className="min-w-[125px] space-y-1">
+              <div className="flex flex-wrap items-center gap-1 font-mono text-xs">
                 <span className="text-slate-700">{pkg.currentVersion}</span>
                 {!isUpToDate && (
                   <>
@@ -384,23 +437,25 @@ export function DependencyTable({
                     </span>
                   </>
                 )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   className={`inline-flex items-center rounded px-1.5 py-0.5 font-sans text-[10px] font-semibold ring-1 ring-inset ${SEMVER_JUMP_STYLES[pkg.semVerJump]}`}
                 >
                   {pkg.semVerJump === 'None' ? 'Up to date' : pkg.semVerJump}
                 </span>
-              </div>
-              {showCompatible && (
-                <div
-                  className="text-[11px] text-amber-700"
-                  title="Highest version compatible with your target runtime"
-                >
-                  Compatible:{' '}
-                  <span className="font-mono font-semibold">
-                    {pkg.latestCompatibleVersion}
+                {showCompatible && (
+                  <span
+                    className="text-[11px] text-amber-700"
+                    title="Highest version compatible with your target runtime"
+                  >
+                    Compatible:{' '}
+                    <span className="font-mono font-semibold">
+                      {pkg.latestCompatibleVersion}
+                    </span>
                   </span>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           );
         },
@@ -411,27 +466,54 @@ export function DependencyTable({
         cell: (info) => {
           const pkg = info.row.original;
           const style = RISK_LEVEL_STYLES[pkg.riskLevel];
+          const breakingCount = pkg.breakingChanges.length;
+          const fileCount = getUsageFileCount(pkg);
+          const totalHits = pkg.usageLocations.length;
           return (
-            <div className="flex items-center gap-2 whitespace-nowrap">
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${style.badge}`}
-              >
+            <div className="space-y-1 whitespace-nowrap">
+              <div className="flex items-center gap-2">
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
-                  aria-hidden="true"
-                />
-                {pkg.riskLevel}
-              </span>
-              <span className="font-mono text-xs font-semibold tabular-nums text-slate-700">
-                {pkg.riskScore}
-              </span>
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${style.badge}`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+                    aria-hidden="true"
+                  />
+                  {pkg.riskLevel}
+                </span>
+                <span className="font-mono text-xs font-semibold tabular-nums text-slate-700">
+                  {pkg.riskScore}
+                </span>
+              </div>
+              {(breakingCount > 0 || fileCount > 0) && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {breakingCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800 ring-1 ring-inset ring-amber-600/20"
+                      title={`${breakingCount} documented breaking ${breakingCount === 1 ? 'change' : 'changes'}`}
+                    >
+                      <AlertOctagon className="h-2.5 w-2.5 text-amber-600" aria-hidden="true" />
+                      {breakingCount} breaking
+                    </span>
+                  )}
+                  {fileCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-700 ring-1 ring-inset ring-slate-500/20"
+                      title={`${totalHits} match${totalHits === 1 ? '' : 'es'} across ${fileCount} file${fileCount === 1 ? '' : 's'}`}
+                    >
+                      <FileCode2 className="h-2.5 w-2.5 text-slate-500" aria-hidden="true" />
+                      {fileCount} {fileCount === 1 ? 'file' : 'files'}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           );
         },
       }),
       columnHelper.accessor((row) => getSecurityImpactSortValue(row), {
         id: 'securityImpact',
-        header: 'Security Impact',
+        header: 'Security',
         cell: (info) => {
           const pkg = info.row.original;
           const count = pkg.securityAdvisories.length;
@@ -441,109 +523,73 @@ export function DependencyTable({
 
           const highest = getHighestAdvisorySeverity(pkg);
           const sevStyle = ADVISORY_SEVERITY_STYLES[highest];
+          const isKev = hasKevAdvisory(pkg);
 
           return (
-            <div className="flex flex-wrap items-center gap-1.5 whitespace-nowrap">
-              <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-slate-800">
-                <ShieldAlert className="h-3 w-3 text-rose-500" aria-hidden="true" />
-                {count} {count === 1 ? 'CVE' : 'CVEs'}
-              </span>
-              <span
-                className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${sevStyle.badge}`}
-              >
-                {highest}
-              </span>
+            <div className="space-y-1 whitespace-nowrap">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-slate-800">
+                  <ShieldAlert className="h-3 w-3 text-rose-500" aria-hidden="true" />
+                  {count} {count === 1 ? 'CVE' : 'CVEs'}
+                </span>
+                <span
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${sevStyle.badge}`}
+                >
+                  {highest}
+                </span>
+              </div>
+              {isKev && (
+                <div>
+                  <span
+                    className="inline-flex items-center rounded bg-red-700 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white"
+                    title="Actively exploited in the wild (CISA KEV)"
+                  >
+                    CISA KEV
+                  </span>
+                </div>
+              )}
             </div>
           );
         },
       }),
-      columnHelper.accessor((row) => row.breakingChanges.length, {
-        id: 'breakingChanges',
-        header: 'Breaking Changes',
-        cell: (info) => {
-          const count = info.getValue();
-          if (count === 0) {
-            return <span className="text-xs tabular-nums text-slate-400">0</span>;
-          }
-          return (
-            <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-800 ring-1 ring-inset ring-amber-600/20">
-              <AlertOctagon className="h-3 w-3 text-amber-600" aria-hidden="true" />
-              {count}
-            </span>
-          );
-        },
-      }),
-      columnHelper.accessor((row) => getHealthSortValue(row), {
-        id: 'health',
-        header: 'Health',
+      columnHelper.accessor((row) => getMaxEpssScore(row) ?? -1, {
+        id: 'epss',
+        header: 'EPSS',
         cell: (info) => {
           const pkg = info.row.original;
-          const health = pkg.health;
-          if (!health || !hasPackageHealthSignals(pkg)) {
+          const maxAdv = getMaxEpssAdvisory(pkg);
+          const isKev = hasKevAdvisory(pkg);
+          const scoreLabel = formatEpssPercent(maxAdv?.epssScore);
+          const pctLabel = formatEpssPercentile(maxAdv?.epssPercentile);
+
+          if (scoreLabel === null) {
+            if (isKev) {
+              return (
+                <span
+                  className="inline-flex items-center rounded bg-red-700 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white"
+                  title="Actively exploited in the wild (CISA KEV)"
+                >
+                  CISA KEV
+                </span>
+              );
+            }
             return <span className="text-xs text-slate-400">—</span>;
           }
 
-          const publishedLabel = formatPublishedDate(health.publishedAtUtc);
-
           return (
-            <div className="flex flex-wrap items-center gap-1">
-              {health.isDeprecated && (
-                <span
-                  className="inline-flex items-center rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20"
-                  title={health.deprecationMessage ?? 'Deprecated package'}
-                >
-                  Deprecated
-                </span>
-              )}
-              {health.isArchived === true && (
-                <span
-                  className="inline-flex items-center rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-inset ring-slate-400/30"
-                  title="GitHub repository is archived"
-                >
-                  Archived
-                </span>
-              )}
-              {health.isStale && (
-                <span
-                  className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20"
-                  title={
-                    publishedLabel
-                      ? `Last published ${publishedLabel}`
-                      : 'Package has not published a release recently'
-                  }
-                >
-                  Stale
-                </span>
-              )}
-              {health.openSsfScore !== null && health.openSsfScore !== undefined && (
-                <span
-                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ring-1 ring-inset ${getScorecardBadgeStyle(health.openSsfScore)}`}
-                  title={`OpenSSF Scorecard: ${health.openSsfScore.toFixed(1)}/10`}
-                >
-                  Scorecard {health.openSsfScore.toFixed(1)}/10
-                </span>
+            <div className="space-y-0.5 whitespace-nowrap">
+              <span
+                className={`inline-flex items-center rounded px-1.5 py-0.5 text-xs font-semibold tabular-nums ring-1 ring-inset ${getEpssBadgeStyle(maxAdv!.epssScore!)}`}
+                title={`FIRST EPSS 30-day exploitation probability: ${scoreLabel}${pctLabel ? ` (${pctLabel} percentile)` : ''}`}
+              >
+                {scoreLabel}
+              </span>
+              {pctLabel && (
+                <div className="text-[10px] tabular-nums text-slate-500">
+                  {pctLabel} pct
+                </div>
               )}
             </div>
-          );
-        },
-      }),
-      columnHelper.accessor((row) => getUsageFileCount(row), {
-        id: 'usageMatches',
-        header: 'Usage Matches',
-        cell: (info) => {
-          const fileCount = info.getValue();
-          const totalHits = info.row.original.usageLocations.length;
-          if (fileCount === 0) {
-            return <span className="text-xs text-slate-400">—</span>;
-          }
-          return (
-            <span
-              className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-800"
-              title={`${totalHits} match${totalHits === 1 ? '' : 'es'} across ${fileCount} file${fileCount === 1 ? '' : 's'}`}
-            >
-              <FileCode2 className="h-3 w-3 text-slate-500" aria-hidden="true" />
-              {fileCount} {fileCount === 1 ? 'file' : 'files'}
-            </span>
           );
         },
       }),
@@ -617,8 +663,7 @@ export function DependencyTable({
       sorting,
       columnVisibility: {
         isDirect: false,
-        usageMatches: showUsageColumn,
-        health: showHealthColumn,
+        epss: showEpssColumn,
         select: showUpdateControls,
         actions: showUpdateControls,
       },
@@ -721,6 +766,21 @@ export function DependencyTable({
               Has CVEs
             </button>
 
+            {onToggleKev && (
+              <button
+                type="button"
+                onClick={onToggleKev}
+                aria-pressed={kevOnly}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+                  kevOnly
+                    ? 'border-red-700 bg-red-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                CISA KEV
+              </button>
+            )}
+
             {onToggleDeprecated && (
               <button
                 type="button"
@@ -821,6 +881,22 @@ export function DependencyTable({
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
+              </span>
+            )}
+
+            {kevOnly && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 text-[11px] font-medium text-red-800">
+                CISA KEV Only
+                {onClearKev && (
+                  <button
+                    type="button"
+                    onClick={onClearKev}
+                    aria-label="Remove CISA KEV filter"
+                    className="rounded-full p-0.5 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
               </span>
             )}
           </div>
@@ -951,26 +1027,71 @@ export function DependencyTable({
                             ? 'descending'
                             : 'none'
                       }
-                      className="whitespace-nowrap px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-600"
+                      className="whitespace-nowrap px-3 py-3 text-xs font-semibold uppercase tracking-wide text-slate-600"
                     >
                       {canSort ? (
-                        <button
-                          type="button"
-                          onClick={header.column.getToggleSortingHandler()}
-                          className="inline-flex items-center gap-1 rounded py-0.5 text-left transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                        >
-                          {flexRender(
-                            header.column.columnDef.header,
-                            header.getContext(),
-                          )}
-                          {sorted === 'asc' ? (
-                            <ArrowUp className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                          ) : sorted === 'desc' ? (
-                            <ArrowDown className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                          ) : (
-                            <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                          )}
-                        </button>
+                        header.column.id === 'epss' ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={header.column.getToggleSortingHandler()}
+                              className="inline-flex items-center gap-1 rounded py-0.5 text-left transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                            >
+                              {flexRender(
+                                header.column.columnDef.header,
+                                header.getContext(),
+                              )}
+                              {sorted === 'asc' ? (
+                                <ArrowUp className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                              ) : sorted === 'desc' ? (
+                                <ArrowDown className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                              ) : (
+                                <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                              )}
+                            </button>
+                            <span className="group relative inline-flex items-center">
+                              <button
+                                type="button"
+                                aria-label="About EPSS scores"
+                                aria-describedby={epssTooltipId}
+                                className="rounded-full p-0.5 text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                              >
+                                <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <span
+                                id={epssTooltipId}
+                                role="tooltip"
+                                className="pointer-events-none invisible absolute right-0 top-full z-20 mt-1.5 w-64 whitespace-normal rounded-lg border border-slate-700 bg-slate-900 p-2.5 text-left text-[11px] font-normal normal-case leading-relaxed tracking-normal text-slate-100 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+                              >
+                                <strong className="font-semibold text-white">
+                                  EPSS (Exploit Prediction Scoring System)
+                                </strong>{' '}
+                                estimates the probability (0–100%) that a CVE will be exploited in
+                                the wild within the next 30 days (via FIRST). Percentile shows how
+                                it ranks against all scored CVEs. Scored separately from Upgrade
+                                Risk.
+                              </span>
+                            </span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={header.column.getToggleSortingHandler()}
+                            className="inline-flex items-center gap-1 rounded py-0.5 text-left transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          >
+                            {flexRender(
+                              header.column.columnDef.header,
+                              header.getContext(),
+                            )}
+                            {sorted === 'asc' ? (
+                              <ArrowUp className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                            ) : sorted === 'desc' ? (
+                              <ArrowDown className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                            ) : (
+                              <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                            )}
+                          </button>
+                        )
                       ) : (
                         flexRender(
                           header.column.columnDef.header,
@@ -1067,7 +1188,7 @@ export function DependencyTable({
                     {row.getVisibleCells().map((cell) => (
                       <td
                         key={cell.id}
-                        className="px-4 py-3 align-middle"
+                        className="px-3 py-3 align-middle"
                       >
                         {flexRender(
                           cell.column.columnDef.cell,

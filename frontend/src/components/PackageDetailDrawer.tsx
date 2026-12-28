@@ -20,9 +20,13 @@ import {
 import type { PackageAnalysisResult } from '../types/analysis';
 import {
   ADVISORY_SEVERITY_STYLES,
+  formatEpssPercent,
+  formatEpssPercentile,
   formatPublishedDate,
+  getEpssBadgeStyle,
   getScorecardBadgeStyle,
   hasCompatibleSteppingStone,
+  hasKevAdvisory,
   RISK_LEVEL_STYLES,
   SEMVER_JUMP_STYLES,
 } from '../utils/risk';
@@ -267,6 +271,11 @@ export function PackageDetailDrawer({
                 {health?.isStale && (
                   <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20">
                     Stale
+                  </span>
+                )}
+                {hasKevAdvisory(pkg) && (
+                  <span className="inline-flex items-center rounded-md bg-red-700 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
+                    CISA KEV
                   </span>
                 )}
               </div>
@@ -703,11 +712,18 @@ export function PackageDetailDrawer({
                 {pkg.securityAdvisories.map((advisory) => {
                   const severityStyle = ADVISORY_SEVERITY_STYLES[advisory.severity];
                   const safeRefUrl = getSafeExternalUrl(advisory.referenceUrl);
+                  const isKev = advisory.isKnownExploited === true;
+                  const epssLabel = formatEpssPercent(advisory.epssScore);
+                  const epssPctLabel = formatEpssPercentile(advisory.epssPercentile);
 
                   return (
                     <li
                       key={advisory.id}
-                      className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+                      className={`space-y-2 rounded-xl border p-4 shadow-sm ${
+                        isKev
+                          ? 'border-rose-300 bg-rose-50/40'
+                          : 'border-slate-200 bg-white'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
@@ -719,6 +735,16 @@ export function PackageDetailDrawer({
                           <span className="font-mono text-xs font-semibold text-slate-900">
                             {advisory.id}
                           </span>
+                          {isKev && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-700 px-2 py-0.5 text-[11px] font-bold text-white">
+                              CISA KEV · Actively Exploited
+                            </span>
+                          )}
+                          {isKev && advisory.kevDateAdded && (
+                            <span className="text-[11px] font-medium text-red-800">
+                              Added {advisory.kevDateAdded}
+                            </span>
+                          )}
                         </div>
 
                         {advisory.fixedInVersion && (
@@ -730,6 +756,21 @@ export function PackageDetailDrawer({
                           </span>
                         )}
                       </div>
+
+                      {epssLabel !== null && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ring-1 ring-inset ${getEpssBadgeStyle(advisory.epssScore!)}`}
+                          >
+                            EPSS {epssLabel}
+                          </span>
+                          {epssPctLabel && (
+                            <span className="text-xs text-slate-600">
+                              ({epssPctLabel} percentile)
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <p className="text-sm leading-relaxed text-slate-700">
                         {advisory.summary}

@@ -638,6 +638,57 @@ public sealed class OsvAdvisoryClientTests
         Assert.InRange(maxObserved, 1, maxConcurrency);
     }
 
+    [Fact]
+    public async Task QueryAdvisoriesAsync_ExtractsCveIdsFromIdAndAliases()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Post && req.RequestUri!.AbsoluteUri == "https://api.osv.dev/v1/querybatch")
+            {
+                return Task.FromResult(JsonResponse("""
+                    {
+                      "results": [
+                        { "vulns": [ { "id": "GHSA-alias-0001" }, { "id": "CVE-2024-99999" } ] }
+                      ]
+                    }
+                    """));
+            }
+
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/v1/vulns/GHSA-alias-0001")
+            {
+                return Task.FromResult(JsonResponse("""
+                    {
+                      "id": "GHSA-alias-0001",
+                      "aliases": ["cve-2023-12345", "PYSEC-2023-1", "CVE-2023-12345", "CVE-2024-0001"],
+                      "summary": "Advisory with CVE aliases"
+                    }
+                    """));
+            }
+
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/v1/vulns/CVE-2024-99999")
+            {
+                return Task.FromResult(JsonResponse("""
+                    {
+                      "id": "CVE-2024-99999",
+                      "summary": "Direct CVE advisory"
+                    }
+                    """));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var client = CreateClient(handler, cache);
+
+        var result = await client.QueryAdvisoriesAsync(
+            [new AdvisoryPackageQuery("npm:pkg@1.0.0", "pkg", Ecosystem.Npm, "1.0.0", "2.0.0")]);
+
+        Assert.NotNull(result.CveIdsByAdvisoryId);
+        Assert.Equal(["CVE-2023-12345", "CVE-2024-0001"], result.CveIdsByAdvisoryId["GHSA-alias-0001"]);
+        Assert.Equal(["CVE-2024-99999"], result.CveIdsByAdvisoryId["CVE-2024-99999"]);
+    }
+
     private static OsvAdvisoryClient CreateClient(
         HttpMessageHandler handler,
         IMemoryCache cache,

@@ -15,6 +15,9 @@ public sealed class AnalyzerOptions
     public bool EnableExternalHealthLookups { get; set; } = true;
     public int HealthCacheTtlMinutes { get; set; } = 60;
     public int MaxHealthLookups { get; set; } = 50;
+    public bool EnableExploitabilityEnrichment { get; set; } = true;
+    public int KevCacheTtlMinutes { get; set; } = 1440;
+    public int EpssCacheTtlMinutes { get; set; } = 360;
     public string[] AllowedCorsOrigins { get; set; } = [];
     public string? FrontendDistPath { get; set; }
 }

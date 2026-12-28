@@ -8,6 +8,7 @@ import {
   GitCompare,
   ShieldAlert,
   Sparkles,
+  TrendingUp,
 } from 'lucide-react';
 import { RISK_LEVEL_STYLES } from '../utils/risk';
 import type { RiskLevel } from '../types/analysis';
@@ -37,18 +38,18 @@ const SCAN_STEPS = [
   {
     step: '3',
     title: 'Check Advisories',
-    source: 'api.osv.dev',
+    source: 'api.osv.dev · CISA KEV · FIRST EPSS',
     icon: ShieldAlert,
     description:
-      'Looks up known vulnerabilities (CVEs / GHSAs) affecting your current version and highlights which upgrades resolve them.',
+      'Looks up known vulnerabilities (CVEs / GHSAs) affecting your current version, flags actively exploited CVEs via CISA KEV, and attaches FIRST EPSS 30-day exploitation probabilities separately from Upgrade Risk.',
   },
   {
     step: '4',
-    title: 'Scan Release Notes',
-    source: 'api.github.com',
+    title: 'Scan Release Notes & Health',
+    source: 'api.github.com · api.securityscorecards.dev',
     icon: GitCompare,
     description:
-      'Inspects release notes on Minor and Major jumps for breaking-change signals. Setting GITHUB_TOKEN raises rate limits and enables capped transitive Major checks.',
+      'Inspects release notes on Minor and Major jumps for breaking-change signals, checks repository archive status, and pulls OpenSSF Scorecard scores. Setting GITHUB_TOKEN raises rate limits and enables capped transitive Major checks.',
   },
   {
     step: '5',
@@ -334,6 +335,157 @@ export function HowItWorksPage({ onBack, backLabel = 'Back' }: HowItWorksPagePro
           </section>
         </div>
       </div>
+
+      {/* Exploitability & Supply-Chain Signals */}
+      <section
+        aria-labelledby="exploitability-supply-chain-heading"
+        className="space-y-4"
+      >
+        <div>
+          <h3
+            id="exploitability-supply-chain-heading"
+            className="text-base font-semibold text-slate-900"
+          >
+            Exploitability &amp; Supply-Chain Signals
+          </h3>
+          <p className="mt-1 text-sm text-slate-600">
+            These external signals are intentionally scored separately from Upgrade Risk:
+            they help you decide <span className="font-medium text-slate-800">urgency</span>{' '}
+            and <span className="font-medium text-slate-800">maintainer trust</span>, while
+            Upgrade Risk estimates breakage effort.
+          </p>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="flex items-center gap-2 text-slate-900">
+              <TrendingUp className="h-4 w-4 text-amber-600" aria-hidden="true" />
+              <h4 className="text-sm font-semibold">
+                FIRST EPSS &amp; CISA KEV (Exploitability)
+              </h4>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              <strong className="font-semibold text-slate-800">
+                EPSS (Exploit Prediction Scoring System)
+              </strong>
+              , maintained by FIRST (
+              <span className="font-mono text-[11px] text-blue-700">api.first.org</span>),
+              predicts the probability (0%–100%) that a CVE will be exploited in the wild
+              within the next <strong className="font-semibold text-slate-800">30 days</strong>.
+              Each score is paired with a <strong className="font-semibold text-slate-800">percentile</strong>{' '}
+              ranking it against all scored CVEs.
+            </p>
+
+            <ul className="mt-4 space-y-2 text-xs">
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20">
+                  ≥ 50%
+                </span>
+                <span className="leading-relaxed text-slate-600">
+                  <strong className="font-semibold text-slate-800">High likelihood:</strong>{' '}
+                  Strong near-term exploitation signal — prioritize remediation immediately.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                  10–49%
+                </span>
+                <span className="leading-relaxed text-slate-600">
+                  <strong className="font-semibold text-slate-800">Elevated risk:</strong>{' '}
+                  Schedule promptly, especially for direct runtime dependencies.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-500/20">
+                  &lt; 10%
+                </span>
+                <span className="leading-relaxed text-slate-600">
+                  <strong className="font-semibold text-slate-800">Lower likelihood:</strong>{' '}
+                  Triage alongside CVSS severity and upgrade risk.
+                </span>
+              </li>
+            </ul>
+
+            <div className="mt-4 rounded-lg border border-red-200 bg-red-50/70 p-3 text-xs leading-relaxed text-red-950">
+              <strong className="font-semibold text-red-800">
+                CISA KEV (Known Exploited Vulnerabilities):
+              </strong>{' '}
+              CISA&apos;s catalog of CVEs confirmed to be actively exploited in the wild.
+              Treat any KEV-flagged package as top remediation priority regardless of its
+              CVSS score.
+            </div>
+
+            <p className="mt-3 text-[11px] text-slate-500">
+              Both signals are completely independent of Upgrade Risk and degrade gracefully
+              with non-fatal warnings if either feed is unreachable.
+            </p>
+          </div>
+
+          <div className="flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="flex items-center gap-2 text-slate-900">
+              <Activity className="h-4 w-4 text-blue-600" aria-hidden="true" />
+              <h4 className="text-sm font-semibold">
+                OpenSSF Scorecard (Repository Security Health)
+              </h4>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              <strong className="font-semibold text-slate-800">OpenSSF Scorecard</strong> (
+              <span className="font-mono text-[11px] text-blue-700">scorecard.dev</span> /{' '}
+              <span className="font-mono text-[11px] text-blue-700">
+                api.securityscorecards.dev
+              </span>
+              ) is an automated Open Source Security Foundation assessment that scores public
+              GitHub repositories from{' '}
+              <strong className="font-semibold text-slate-800">0 to 10</strong> across
+              supply-chain security practices — including maintenance activity, branch
+              protection, code review, CI tests, pinned dependencies, vulnerability
+              reporting, and token permissions.
+            </p>
+
+            <ul className="mt-4 space-y-2 text-xs">
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                  7.0–10
+                </span>
+                <span className="leading-relaxed text-slate-600">
+                  <strong className="font-semibold text-slate-800">Strong hygiene:</strong>{' '}
+                  Consistent maintenance and automated repository security safeguards.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                  4.0–6.9
+                </span>
+                <span className="leading-relaxed text-slate-600">
+                  <strong className="font-semibold text-slate-800">Moderate:</strong>{' '}
+                  Some automated checks or hardening gaps; review for core runtime
+                  dependencies.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-600/20">
+                  0.0–3.9
+                </span>
+                <span className="leading-relaxed text-slate-600">
+                  <strong className="font-semibold text-slate-800">Low hygiene:</strong>{' '}
+                  Weak security posture or minimal maintenance; inspect the full Scorecard
+                  report in the package drawer and evaluate alternatives if also stale or
+                  deprecated.
+                </span>
+              </li>
+            </ul>
+
+            <p className="mt-4 text-[11px] leading-relaxed text-slate-500">
+              Applies only to packages linked to a public GitHub repository. If a Scorecard
+              result is unavailable or unreachable, DepCheck degrades gracefully with a{' '}
+              <span className="font-mono font-semibold text-slate-600">
+                SCORECARD_UNAVAILABLE
+              </span>{' '}
+              warning and leaves Upgrade Risk unchanged.
+            </p>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

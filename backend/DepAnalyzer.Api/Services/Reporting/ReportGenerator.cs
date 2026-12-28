@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -92,6 +93,35 @@ public sealed class ReportGenerator : IReportGenerator
          health.IsStale ||
          health.OpenSsfScore.HasValue ||
          health.PublishedAtUtc.HasValue);
+
+    private static int CountKnownExploitedAdvisories(IReadOnlyList<PackageAnalysisResult> packages) =>
+        packages
+            .SelectMany(p => p.SecurityAdvisories)
+            .Where(a => a.IsKnownExploited == true)
+            .Select(a => a.Id)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+
+    private static double? GetMaxEpssScore(PackageAnalysisResult package)
+    {
+        double? max = null;
+        foreach (var adv in package.SecurityAdvisories)
+        {
+            if (adv.EpssScore.HasValue && (!max.HasValue || adv.EpssScore.Value > max.Value))
+            {
+                max = adv.EpssScore.Value;
+            }
+        }
+        return max;
+    }
+
+    private static string FormatEpssPercent(double score) =>
+        score > 0.0 && score < 0.001
+            ? "<0.1%"
+            : $"{(score * 100.0).ToString("0.0", CultureInfo.InvariantCulture)}%";
+
+    private static string FormatEpssPercentile(double percentile) =>
+        $"{(percentile * 100.0).ToString("0.0", CultureInfo.InvariantCulture)}%";
 
     private static int GetRiskCount(AnalysisSummary summary, RiskLevel riskLevel) =>
         summary.RiskCounts.TryGetValue(riskLevel, out var count) ? count : 0;
@@ -212,7 +242,9 @@ public sealed class ReportGenerator : IReportGenerator
         sb.AppendLine($"| High Risk | {GetRiskCount(analysis.Summary, RiskLevel.High)} |");
         sb.AppendLine($"| Medium Risk | {GetRiskCount(analysis.Summary, RiskLevel.Medium)} |");
         sb.AppendLine($"| Low Risk | {GetRiskCount(analysis.Summary, RiskLevel.Low)} |");
+        var kevCount = CountKnownExploitedAdvisories(analysis.Packages);
         sb.AppendLine($"| CVEs Fixed by Upgrades | {analysis.Summary.TotalCvesFixedByUpgrades} |");
+        sb.AppendLine($"| Known Exploited (CISA KEV) | {kevCount} |");
         sb.AppendLine();
 
         // Quick Wins
@@ -232,7 +264,22 @@ public sealed class ReportGenerator : IReportGenerator
                     ? $"`{MdCode(pkg.LatestCompatibleVersion)}`"
                     : "Same as latest";
                 var advisories = string.Join(", ", pkg.SecurityAdvisories.Select(a =>
-                    $"{MdTableCell(a.Id)} ({a.Severity}{(string.IsNullOrWhiteSpace(a.FixedInVersion) ? "" : $", fix: {MdTableCell(a.FixedInVersion)}")})"));
+                {
+                    var extras = new List<string> { a.Severity.ToString() };
+                    if (a.IsKnownExploited == true)
+                    {
+                        extras.Add("CISA KEV");
+                    }
+                    if (a.EpssScore.HasValue)
+                    {
+                        extras.Add($"EPSS {FormatEpssPercent(a.EpssScore.Value)}");
+                    }
+                    if (!string.IsNullOrWhiteSpace(a.FixedInVersion))
+                    {
+                        extras.Add($"fix: {MdTableCell(a.FixedInVersion)}");
+                    }
+                    return $"{MdTableCell(a.Id)} ({string.Join(", ", extras)})";
+                }));
                 sb.AppendLine($"| `{MdTableCell(pkg.Name)}` | `{MdTableCell(pkg.CurrentVersion)}` → `{MdTableCell(pkg.LatestVersion)}` | {compatible} | {advisories} |");
             }
             sb.AppendLine();
@@ -389,7 +436,17 @@ public sealed class ReportGenerator : IReportGenerator
                 var fixedText = string.IsNullOrWhiteSpace(adv.FixedInVersion)
                     ? string.Empty
                     : $" (fixed in `{MdCode(adv.FixedInVersion)}`)";
-                sb.AppendLine($"- **{adv.Severity}** {idLabel}: {MdInline(adv.Summary)}{fixedText}");
+                var kevText = adv.IsKnownExploited == true
+                    ? string.IsNullOrWhiteSpace(adv.KevDateAdded)
+                        ? " **[CISA KEV]**"
+                        : $" **[CISA KEV, added {MdInline(adv.KevDateAdded)}]**"
+                    : string.Empty;
+                var epssText = adv.EpssScore.HasValue
+                    ? adv.EpssPercentile.HasValue
+                        ? $" · EPSS: {FormatEpssPercent(adv.EpssScore.Value)} ({FormatEpssPercentile(adv.EpssPercentile.Value)} pct)"
+                        : $" · EPSS: {FormatEpssPercent(adv.EpssScore.Value)}"
+                    : string.Empty;
+                sb.AppendLine($"- **{adv.Severity}** {idLabel}{kevText}: {MdInline(adv.Summary)}{fixedText}{epssText}");
             }
         }
 
@@ -530,7 +587,9 @@ public sealed class ReportGenerator : IReportGenerator
         AppendKpiCard(sb, "High Risk", GetRiskCount(analysis.Summary, RiskLevel.High).ToString(), "high");
         AppendKpiCard(sb, "Medium Risk", GetRiskCount(analysis.Summary, RiskLevel.Medium).ToString(), "medium");
         AppendKpiCard(sb, "Low Risk", GetRiskCount(analysis.Summary, RiskLevel.Low).ToString(), "low");
+        var kevCount = CountKnownExploitedAdvisories(analysis.Packages);
         AppendKpiCard(sb, "CVEs Fixed", analysis.Summary.TotalCvesFixedByUpgrades.ToString(), "accent");
+        AppendKpiCard(sb, "Known Exploited (KEV)", kevCount.ToString(), kevCount > 0 ? "critical" : "neutral");
         sb.AppendLine("    </section>");
 
         // Quick Wins Callout
@@ -629,6 +688,15 @@ public sealed class ReportGenerator : IReportGenerator
         if (pkg.SecurityAdvisories.Count > 0)
         {
             sb.AppendLine($"            <span class=\"tag tag-cve\">{pkg.SecurityAdvisories.Count} CVE{(pkg.SecurityAdvisories.Count == 1 ? "" : "s")}</span>");
+            if (pkg.SecurityAdvisories.Any(a => a.IsKnownExploited == true))
+            {
+                sb.AppendLine("            <span class=\"tag tag-kev\">CISA KEV</span>");
+            }
+            var maxEpss = GetMaxEpssScore(pkg);
+            if (maxEpss.HasValue)
+            {
+                sb.AppendLine($"            <span class=\"tag tag-epss\">EPSS {H(FormatEpssPercent(maxEpss.Value))}</span>");
+            }
         }
         if (pkg.BreakingChanges.Count > 0)
         {
@@ -748,7 +816,17 @@ public sealed class ReportGenerator : IReportGenerator
                 var fixedHtml = string.IsNullOrWhiteSpace(adv.FixedInVersion)
                     ? string.Empty
                     : $" <span class=\"muted\">(fixed in <code>{H(adv.FixedInVersion)}</code>)</span>";
-                sb.AppendLine($"              <li><span class=\"badge badge-sev-{adv.Severity.ToString().ToLowerInvariant()}\">{H(adv.Severity.ToString())}</span> {idHtml}: {H(adv.Summary)}{fixedHtml}</li>");
+                var kevHtml = adv.IsKnownExploited == true
+                    ? string.IsNullOrWhiteSpace(adv.KevDateAdded)
+                        ? " <span class=\"badge badge-kev\">CISA KEV</span>"
+                        : $" <span class=\"badge badge-kev\">CISA KEV</span> <span class=\"muted\">(added {H(adv.KevDateAdded)})</span>"
+                    : string.Empty;
+                var epssHtml = adv.EpssScore.HasValue
+                    ? adv.EpssPercentile.HasValue
+                        ? $" <span class=\"tag tag-epss\">EPSS {H(FormatEpssPercent(adv.EpssScore.Value))} ({H(FormatEpssPercentile(adv.EpssPercentile.Value))} pct)</span>"
+                        : $" <span class=\"tag tag-epss\">EPSS {H(FormatEpssPercent(adv.EpssScore.Value))}</span>"
+                    : string.Empty;
+                sb.AppendLine($"              <li><span class=\"badge badge-sev-{adv.Severity.ToString().ToLowerInvariant()}\">{H(adv.Severity.ToString())}</span> {idHtml}{kevHtml}{epssHtml}: {H(adv.Summary)}{fixedHtml}</li>");
             }
             sb.AppendLine("            </ul>");
             sb.AppendLine("          </div>");
@@ -807,6 +885,8 @@ public sealed class ReportGenerator : IReportGenerator
         WarningCode.UsageScanTruncated => "USAGE_SCAN_TRUNCATED",
         WarningCode.InvalidManifestPart => "INVALID_MANIFEST_PART",
         WarningCode.ScorecardUnavailable => "SCORECARD_UNAVAILABLE",
+        WarningCode.KevFeedUnavailable => "KEV_FEED_UNAVAILABLE",
+        WarningCode.EpssLookupFailed => "EPSS_LOOKUP_FAILED",
         _ => code.ToString()
     };
 
@@ -956,6 +1036,8 @@ public sealed class ReportGenerator : IReportGenerator
           color: var(--muted);
         }
         .tag-cve { background: var(--critical-bg); color: var(--critical); font-weight: 600; }
+        .tag-kev { background: #991b1b; color: #ffffff; font-weight: 700; }
+        .tag-epss { background: var(--high-bg); color: var(--high); font-weight: 600; }
         .tag-breaking { background: var(--high-bg); color: var(--high); font-weight: 600; }
         .tag-deprecated { background: var(--critical-bg); color: var(--critical); font-weight: 600; }
         .tag-archived { background: #e2e8f0; color: #334155; font-weight: 600; }
@@ -971,6 +1053,7 @@ public sealed class ReportGenerator : IReportGenerator
           letter-spacing: 0.03em;
         }
         .badge-critical, .badge-sev-critical { background: var(--critical-bg); color: var(--critical); }
+        .badge-kev { background: #991b1b; color: #ffffff; }
         .badge-high, .badge-sev-high { background: var(--high-bg); color: var(--high); }
         .badge-medium, .badge-sev-medium { background: var(--medium-bg); color: var(--medium); }
         .badge-low, .badge-sev-low { background: var(--low-bg); color: var(--low); }

@@ -437,6 +437,40 @@ public sealed class RiskScoringEngineTests
     }
 
     [Fact]
+    public void Score_KevAndHighEpss_DoNotAffectUpgradeRisk()
+    {
+        var baseline = _engine.Score(CreateInput(
+            currentVersion: "1.0.0",
+            latestVersion: "1.0.1",
+            isDirect: true,
+            scope: DependencyScope.Runtime,
+            advisories: [new SecurityAdvisory("CVE-2024-0001", AdvisorySeverity.Low, "Baseline")]));
+
+        var exploited = _engine.Score(CreateInput(
+            currentVersion: "1.0.0",
+            latestVersion: "1.0.1",
+            isDirect: true,
+            scope: DependencyScope.Runtime,
+            advisories:
+            [
+                new SecurityAdvisory(
+                    Id: "CVE-2024-0001",
+                    Severity: AdvisorySeverity.Critical,
+                    Summary: "Actively exploited",
+                    FixedInVersion: "1.0.1",
+                    IsKnownExploited: true,
+                    EpssScore: 0.99,
+                    EpssPercentile: 0.999,
+                    KevDateAdded: "2024-01-15")
+            ]));
+
+        Assert.Equal(baseline.RiskScore, exploited.RiskScore);
+        Assert.Equal(baseline.RiskLevel, exploited.RiskLevel);
+        Assert.Equal(baseline.RiskFactors, exploited.RiskFactors);
+        Assert.Equal(baseline.IsQuickWin, exploited.IsQuickWin);
+    }
+
+    [Fact]
     public void Score_NullInput_ThrowsArgumentNullException()
     {
         Assert.Throws<ArgumentNullException>(() => _engine.Score(null!));

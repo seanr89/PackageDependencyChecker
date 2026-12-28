@@ -390,4 +390,33 @@ describe('PackageDetailDrawer', () => {
     expect(screen.getByText('7.0 / 10')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /View Scorecard/i })).not.toBeInTheDocument();
   });
+
+  it('displays CISA KEV badges, date added, and EPSS score/percentile on advisories', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          securityAdvisories: [
+            {
+              id: 'CVE-2024-9999',
+              severity: 'High',
+              summary: 'Actively exploited SSRF flaw',
+              fixedInVersion: '1.6.0',
+              isKnownExploited: true,
+              kevDateAdded: '2024-03-15',
+              epssScore: 0.875,
+              epssPercentile: 0.992,
+            },
+          ],
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('CISA KEV')).toBeInTheDocument();
+    expect(within(dialog).getByText('CISA KEV · Actively Exploited')).toBeInTheDocument();
+    expect(within(dialog).getByText('Added 2024-03-15')).toBeInTheDocument();
+    expect(within(dialog).getByText('EPSS 87.5%')).toBeInTheDocument();
+    expect(within(dialog).getByText('(99.2% percentile)')).toBeInTheDocument();
+  });
 });

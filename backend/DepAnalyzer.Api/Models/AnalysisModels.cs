@@ -113,7 +113,13 @@ public enum WarningCode
     InvalidManifestPart,
 
     [JsonStringEnumMemberName("SCORECARD_UNAVAILABLE")]
-    ScorecardUnavailable
+    ScorecardUnavailable,
+
+    [JsonStringEnumMemberName("KEV_FEED_UNAVAILABLE")]
+    KevFeedUnavailable,
+
+    [JsonStringEnumMemberName("EPSS_LOOKUP_FAILED")]
+    EpssLookupFailed
 }
 
 public sealed record AnalysisWarning(
@@ -176,7 +182,11 @@ public sealed record SecurityAdvisory(
     AdvisorySeverity Severity,
     string Summary,
     string? FixedInVersion = null,
-    string? ReferenceUrl = null);
+    string? ReferenceUrl = null,
+    bool? IsKnownExploited = null,
+    double? EpssScore = null,
+    double? EpssPercentile = null,
+    string? KevDateAdded = null);
 
 public sealed record BreakingChangeItem(
     string Version,

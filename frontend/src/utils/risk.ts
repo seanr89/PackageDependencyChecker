@@ -2,6 +2,7 @@ import type {
   AdvisorySeverity,
   PackageAnalysisResult,
   RiskLevel,
+  SecurityAdvisory,
   SemVerJump,
 } from '../types/analysis';
 
@@ -25,6 +26,7 @@ export interface DashboardFilters {
   upgradeableOnly: boolean;
   directOnly: boolean;
   hasCvesOnly: boolean;
+  kevOnly?: boolean;
   deprecatedOnly?: boolean;
   staleOnly?: boolean;
   archivedOnly?: boolean;
@@ -192,6 +194,98 @@ export function formatPublishedDate(iso?: string | null): string | null {
 /**
  * Returns true if any dashboard filter is currently narrowing results.
  */
+export function isAdvisoryKev(advisory: SecurityAdvisory): boolean {
+  return advisory.isKnownExploited === true;
+}
+
+export function hasKevAdvisory(pkg: PackageAnalysisResult): boolean {
+  return pkg.securityAdvisories.some(isAdvisoryKev);
+}
+
+export function getKevPackageCount(packages: PackageAnalysisResult[]): number {
+  return packages.filter(hasKevAdvisory).length;
+}
+
+export function getKevAdvisoryCount(packages: PackageAnalysisResult[]): number {
+  const ids = new Set<string>();
+  for (const pkg of packages) {
+    for (const advisory of pkg.securityAdvisories) {
+      if (isAdvisoryKev(advisory)) {
+        ids.add(advisory.id);
+      }
+    }
+  }
+  return ids.size;
+}
+
+export function getMaxEpssAdvisory(pkg: PackageAnalysisResult): SecurityAdvisory | null {
+  let best: SecurityAdvisory | null = null;
+  for (const advisory of pkg.securityAdvisories) {
+    if (
+      advisory.epssScore === null ||
+      advisory.epssScore === undefined ||
+      Number.isNaN(advisory.epssScore)
+    ) {
+      continue;
+    }
+    if (
+      best === null ||
+      best.epssScore === null ||
+      best.epssScore === undefined ||
+      advisory.epssScore > best.epssScore
+    ) {
+      best = advisory;
+    }
+  }
+  return best;
+}
+
+export function getMaxEpssScore(pkg: PackageAnalysisResult): number | null {
+  const best = getMaxEpssAdvisory(pkg);
+  return best?.epssScore ?? null;
+}
+
+export function getPeakEpssScore(packages: PackageAnalysisResult[]): number | null {
+  let peak: number | null = null;
+  for (const pkg of packages) {
+    const score = getMaxEpssScore(pkg);
+    if (score !== null && (peak === null || score > peak)) {
+      peak = score;
+    }
+  }
+  return peak;
+}
+
+export function formatEpssPercent(score?: number | null): string | null {
+  if (score === null || score === undefined || Number.isNaN(score)) {
+    return null;
+  }
+  if (score === 0) {
+    return '0.0%';
+  }
+  if (score > 0 && score < 0.001) {
+    return '<0.1%';
+  }
+  return `${(score * 100).toFixed(1)}%`;
+}
+
+export function formatEpssPercentile(percentile?: number | null): string | null {
+  if (percentile === null || percentile === undefined || Number.isNaN(percentile)) {
+    return null;
+  }
+  return `${(percentile * 100).toFixed(1)}%`;
+}
+
+export function getEpssBadgeStyle(score: number): string {
+  if (score >= 0.5) {
+    return 'bg-rose-50 text-rose-700 ring-rose-600/20';
+  }
+  if (score >= 0.1) {
+    return 'bg-amber-50 text-amber-800 ring-amber-600/20';
+  }
+  return 'bg-slate-100 text-slate-700 ring-slate-500/20';
+}
+
 export function hasActiveFilters(filters: DashboardFilters): boolean {
   return (
     filters.searchQuery.trim().length > 0 ||
@@ -201,6 +295,7 @@ export function hasActiveFilters(filters: DashboardFilters): boolean {
     filters.upgradeableOnly ||
     filters.directOnly ||
     filters.hasCvesOnly ||
+    Boolean(filters.kevOnly) ||
     Boolean(filters.deprecatedOnly) ||
     Boolean(filters.staleOnly) ||
     Boolean(filters.archivedOnly)
@@ -239,6 +334,9 @@ export function filterPackages(
       return false;
     }
     if (filters.hasCvesOnly && pkg.securityAdvisories.length === 0) {
+      return false;
+    }
+    if (filters.kevOnly && !hasKevAdvisory(pkg)) {
       return false;
     }
     if (filters.deprecatedOnly && !isPackageDeprecated(pkg)) {
