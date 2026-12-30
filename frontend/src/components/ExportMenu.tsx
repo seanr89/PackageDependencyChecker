@@ -9,10 +9,16 @@ import {
   Loader2,
 } from 'lucide-react';
 import { exportReport } from '../api/analyzerClient';
-import type { ReportExportRequest, RiskLevel } from '../types/analysis';
+import type {
+  ProjectAnalysisSummary,
+  ReportExportRequest,
+  RiskLevel,
+} from '../types/analysis';
 
 export interface ExportMenuProps {
   analysisId: string;
+  projects?: ProjectAnalysisSummary[];
+  activeProjectFilter?: string | null;
 }
 
 const FORMAT_OPTIONS: Array<{
@@ -49,9 +55,17 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   }
 }
 
-export function ExportMenu({ analysisId }: ExportMenuProps) {
+export function ExportMenu({
+  analysisId,
+  projects,
+  activeProjectFilter = null,
+}: ExportMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [minRiskLevel, setMinRiskLevel] = useState<'' | RiskLevel>('');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    activeProjectFilter ?? '',
+  );
+  const [groupByProject, setGroupByProject] = useState(false);
   const [exportingFormat, setExportingFormat] =
     useState<ReportExportRequest['format'] | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -59,6 +73,13 @@ export function ExportMenu({ analysisId }: ExportMenuProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const selectId = useId();
+  const projectSelectId = useId();
+  const groupCheckboxId = useId();
+  const hasMultipleProjects = Boolean(projects && projects.length > 1);
+
+  useEffect(() => {
+    setSelectedProjectId(activeProjectFilter ?? '');
+  }, [activeProjectFilter]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -103,9 +124,17 @@ export function ExportMenu({ analysisId }: ExportMenuProps) {
     setExportingFormat(format);
 
     try {
-      const request: ReportExportRequest = minRiskLevel
-        ? { analysisId, format, minRiskLevel }
-        : { analysisId, format };
+      const request: ReportExportRequest = {
+        analysisId,
+        format,
+        ...(minRiskLevel ? { minRiskLevel } : {}),
+        ...(hasMultipleProjects && selectedProjectId
+          ? { projectManifestId: selectedProjectId }
+          : {}),
+        ...(hasMultipleProjects && groupByProject
+          ? { groupByProject: true }
+          : {}),
+      };
 
       const { blob, filename } = await exportReport(request);
       triggerBrowserDownload(blob, filename);
@@ -169,6 +198,46 @@ export function ExportMenu({ analysisId }: ExportMenuProps) {
                 </option>
               ))}
             </select>
+
+            {hasMultipleProjects && projects && (
+              <div className="space-y-2 pt-2">
+                <label
+                  htmlFor={projectSelectId}
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Project
+                </label>
+                <select
+                  id={projectSelectId}
+                  value={selectedProjectId}
+                  disabled={isExporting}
+                  onChange={(event) => setSelectedProjectId(event.target.value)}
+                  className="block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400"
+                >
+                  <option value="">All Projects ({projects.length})</option>
+                  {projects.map((project) => (
+                    <option key={project.manifestId} value={project.manifestId}>
+                      {project.projectName}
+                    </option>
+                  ))}
+                </select>
+
+                <label
+                  htmlFor={groupCheckboxId}
+                  className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700"
+                >
+                  <input
+                    id={groupCheckboxId}
+                    type="checkbox"
+                    checked={groupByProject}
+                    disabled={isExporting}
+                    onChange={(event) => setGroupByProject(event.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-blue-500"
+                  />
+                  <span>Group report by project</span>
+                </label>
+              </div>
+            )}
           </div>
 
           <div className="space-y-1">

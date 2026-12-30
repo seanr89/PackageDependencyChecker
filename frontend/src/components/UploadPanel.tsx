@@ -5,6 +5,7 @@ import {
   FileCode2,
   FolderOpen,
   FolderSearch,
+  Layers,
   Loader2,
   Package,
   Search,
@@ -15,7 +16,9 @@ import { discoverRepo, pickRepoDirectory, startAnalysisUpload } from '../api/ana
 import type {
   AnalysisJobAccepted,
   DiscoveredManifest,
+  DiscoveredWorkspace,
   Ecosystem,
+  WorkspaceKind,
 } from '../types/analysis';
 
 interface UploadPanelProps {
@@ -89,6 +92,35 @@ function EcosystemBadge({ ecosystem }: { ecosystem: Ecosystem }) {
   );
 }
 
+function WorkspaceKindBadge({ kind }: { kind: WorkspaceKind }) {
+  const map: Record<WorkspaceKind, { label: string; style: string }> = {
+    'dotnet-solution': {
+      label: '.NET Solution',
+      style: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20',
+    },
+    'npm-workspace': {
+      label: 'npm Workspace',
+      style: 'bg-amber-50 text-amber-800 ring-amber-600/20',
+    },
+    'pnpm-workspace': {
+      label: 'pnpm Workspace',
+      style: 'bg-orange-50 text-orange-800 ring-orange-600/20',
+    },
+    'yarn-workspace': {
+      label: 'Yarn Workspace',
+      style: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+    },
+  };
+  const { label, style } = map[kind];
+  return (
+    <span
+      className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${style}`}
+    >
+      {label}
+    </span>
+  );
+}
+
 export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -99,9 +131,11 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
   const [repoPath, setRepoPath] = useState('');
   const [discoveredRepoPath, setDiscoveredRepoPath] = useState<string | null>(null);
   const [discoveredManifests, setDiscoveredManifests] = useState<DiscoveredManifest[]>([]);
+  const [discoveredWorkspaces, setDiscoveredWorkspaces] = useState<DiscoveredWorkspace[]>([]);
   const [discoveryWarnings, setDiscoveryWarnings] = useState<string[]>([]);
   const [hasSearchedRepo, setHasSearchedRepo] = useState(false);
-  const [selectedManifestId, setSelectedManifestId] = useState<string | null>(null);
+  const [selectedManifestIds, setSelectedManifestIds] = useState<string[]>([]);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [isPickingDirectory, setIsPickingDirectory] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
@@ -195,12 +229,22 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
     };
   }, [stagedFiles]);
 
-  const selectedManifest = useMemo(
-    () => discoveredManifests.find((m) => m.id === selectedManifestId) ?? null,
-    [discoveredManifests, selectedManifestId],
+  const selectedManifestSet = useMemo(
+    () => new Set(selectedManifestIds),
+    [selectedManifestIds],
   );
 
-  const canSubmit = !isSubmitting && (Boolean(selectedManifest) || fileValidation.isValid);
+  const selectedWorkspace = useMemo(
+    () => discoveredWorkspaces.find((w) => w.id === selectedWorkspaceId) ?? null,
+    [discoveredWorkspaces, selectedWorkspaceId],
+  );
+
+  const hasRepoSelection = selectedManifestIds.length > 0 || Boolean(selectedWorkspace);
+  const allManifestsSelected =
+    discoveredManifests.length > 0 &&
+    selectedManifestIds.length === discoveredManifests.length;
+
+  const canSubmit = !isSubmitting && (hasRepoSelection || fileValidation.isValid);
 
   const ingestFiles = (incoming: FileList | File[]) => {
     const fileArray = Array.from(incoming);
@@ -225,7 +269,8 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
     setSubmitError(null);
 
     if (accepted.length > 0) {
-      setSelectedManifestId(null);
+      setSelectedManifestIds([]);
+      setSelectedWorkspaceId(null);
       setStagedFiles((prev) => {
         const nextByName = new Map<string, File>();
         for (const existing of prev) {
@@ -302,14 +347,18 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
       const response = await discoverRepo(trimmed);
       setDiscoveredRepoPath(response.repoPath);
       setDiscoveredManifests(response.manifests);
+      setDiscoveredWorkspaces(response.workspaces ?? []);
       setDiscoveryWarnings(response.warnings ?? []);
-      setSelectedManifestId(null);
+      setSelectedManifestIds([]);
+      setSelectedWorkspaceId(null);
       setHasSearchedRepo(true);
     } catch (error) {
       setDiscoveredManifests([]);
+      setDiscoveredWorkspaces([]);
       setDiscoveryWarnings([]);
       setDiscoveredRepoPath(null);
-      setSelectedManifestId(null);
+      setSelectedManifestIds([]);
+      setSelectedWorkspaceId(null);
       setDiscoveryError(
         error instanceof Error ? error.message : 'Failed to discover projects in the specified repository.',
       );
@@ -318,8 +367,34 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
     }
   };
 
-  const handleSelectManifest = (manifestId: string) => {
-    setSelectedManifestId((prev) => (prev === manifestId ? null : manifestId));
+  const handleToggleManifest = (manifestId: string) => {
+    setSelectedWorkspaceId(null);
+    setSelectedManifestIds((prev) =>
+      prev.includes(manifestId)
+        ? prev.filter((id) => id !== manifestId)
+        : [...prev, manifestId],
+    );
+    setSubmitError(null);
+  };
+
+  const handleSelectWorkspace = (workspace: DiscoveredWorkspace) => {
+    if (selectedWorkspaceId === workspace.id) {
+      setSelectedWorkspaceId(null);
+      setSelectedManifestIds([]);
+    } else {
+      setSelectedWorkspaceId(workspace.id);
+      setSelectedManifestIds(workspace.manifestIds);
+    }
+    setSubmitError(null);
+  };
+
+  const handleToggleSelectAll = () => {
+    setSelectedWorkspaceId(null);
+    if (allManifestsSelected) {
+      setSelectedManifestIds([]);
+    } else {
+      setSelectedManifestIds(discoveredManifests.map((m) => m.id));
+    }
     setSubmitError(null);
   };
 
@@ -334,11 +409,24 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
 
     try {
       let accepted: AnalysisJobAccepted;
-      if (selectedManifest) {
-        accepted = await startAnalysisUpload({
-          repoPath: discoveredRepoPath ?? repoPath.trim(),
-          manifestId: selectedManifest.id,
-        });
+      if (hasRepoSelection) {
+        const effectiveRepoPath = discoveredRepoPath ?? repoPath.trim();
+        if (selectedWorkspace) {
+          accepted = await startAnalysisUpload({
+            repoPath: effectiveRepoPath,
+            workspaceId: selectedWorkspace.id,
+          });
+        } else if (selectedManifestIds.length === 1) {
+          accepted = await startAnalysisUpload({
+            repoPath: effectiveRepoPath,
+            manifestId: selectedManifestIds[0],
+          });
+        } else {
+          accepted = await startAnalysisUpload({
+            repoPath: effectiveRepoPath,
+            manifestIds: selectedManifestIds,
+          });
+        }
       } else {
         accepted = await startAnalysisUpload({
           files: stagedFiles,
@@ -482,15 +570,17 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
               </div>
             )}
 
-            {fileValidation.notice && !selectedManifest && (
+            {fileValidation.notice && !hasRepoSelection && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
                 {fileValidation.notice}
               </div>
             )}
 
-            {selectedManifest && (
+            {hasRepoSelection && (
               <p className="mt-2 text-xs text-slate-500">
-                A discovered project is currently selected below and will be analyzed instead of the staged uploads.
+                {selectedManifestIds.length === 1
+                  ? 'A discovered project is currently selected below and will be analyzed instead of the staged uploads.'
+                  : `${selectedManifestIds.length} discovered projects are currently selected below and will be analyzed instead of the staged uploads.`}
               </p>
             )}
           </div>
@@ -590,14 +680,76 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
             </div>
           )}
 
+          {discoveredWorkspaces.length > 0 && (
+            <fieldset className="space-y-2 pt-1">
+              <legend className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Workspaces &amp; Solutions ({discoveredWorkspaces.length})
+              </legend>
+              <div className="grid gap-2">
+                {discoveredWorkspaces.map((workspace) => {
+                  const isSelected = selectedWorkspaceId === workspace.id;
+                  return (
+                    <button
+                      key={workspace.id}
+                      type="button"
+                      onClick={() => handleSelectWorkspace(workspace)}
+                      aria-pressed={isSelected}
+                      className={`flex w-full items-start gap-3 rounded-lg border p-3.5 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                        isSelected
+                          ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-500'
+                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60'
+                      }`}
+                    >
+                      <Layers
+                        className={`mt-0.5 h-4 w-4 shrink-0 ${
+                          isSelected ? 'text-blue-600' : 'text-slate-500'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-slate-900">{workspace.displayName}</span>
+                          <WorkspaceKindBadge kind={workspace.kind} />
+                          <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-inset ring-slate-500/20">
+                            {workspace.manifestIds.length}{' '}
+                            {workspace.manifestIds.length === 1 ? 'project' : 'projects'}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate font-mono text-xs text-slate-600">
+                          {workspace.rootFile}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
+
           {discoveredManifests.length > 0 && (
             <fieldset className="space-y-2 pt-1">
               <legend className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 Discovered Projects ({discoveredManifests.length})
+                {selectedManifestIds.length > 0 && (
+                  <span className="ml-1.5 font-normal normal-case text-blue-700">
+                    · {selectedManifestIds.length} selected
+                  </span>
+                )}
               </legend>
+              {discoveredManifests.length > 1 && (
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleToggleSelectAll}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    {allManifestsSelected ? 'Clear Selection' : 'Scan All'}
+                  </button>
+                </div>
+              )}
               <div className="grid gap-2">
                 {discoveredManifests.map((manifest) => {
-                  const isSelected = selectedManifestId === manifest.id;
+                  const isSelected = selectedManifestSet.has(manifest.id);
                   return (
                     <label
                       key={manifest.id}
@@ -608,12 +760,12 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
                       }`}
                     >
                       <input
-                        type="radio"
+                        type="checkbox"
                         name="discovered-manifest"
                         value={manifest.id}
                         checked={isSelected}
-                        onChange={() => handleSelectManifest(manifest.id)}
-                        className="mt-1 h-4 w-4 border-slate-300 text-blue-600 focus:ring-blue-500"
+                        onChange={() => handleToggleManifest(manifest.id)}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-600 accent-blue-600 focus:ring-blue-500"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -684,6 +836,10 @@ export function UploadPanel({ onAnalysisStarted }: UploadPanelProps) {
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 Starting Analysis...
               </>
+            ) : selectedWorkspace ? (
+              `Analyze Workspace (${selectedWorkspace.manifestIds.length} ${selectedWorkspace.manifestIds.length === 1 ? 'Project' : 'Projects'})`
+            ) : selectedManifestIds.length > 1 ? (
+              `Analyze ${selectedManifestIds.length} Projects`
             ) : (
               'Analyze Dependencies'
             )}

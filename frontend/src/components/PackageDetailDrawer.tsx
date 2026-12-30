@@ -258,6 +258,14 @@ export function PackageDetailDrawer({
                 <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium capitalize text-slate-700 ring-1 ring-inset ring-slate-500/20">
                   {pkg.scope}
                 </span>
+                {pkg.projectName && (
+                  <span
+                    className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-inset ring-slate-500/20"
+                    title={pkg.manifestFile ?? pkg.projectName}
+                  >
+                    Project: {pkg.projectName}
+                  </span>
+                )}
                 {health?.isDeprecated && (
                   <span className="inline-flex items-center rounded-md bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-600/20">
                     Deprecated

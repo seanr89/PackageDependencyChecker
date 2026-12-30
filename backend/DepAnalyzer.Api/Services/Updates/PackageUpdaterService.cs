@@ -91,27 +91,28 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
 
             try
             {
-                var modifiedFiles = analysis.Ecosystem switch
+                var targetManifestFile = pkg.ManifestFile ?? analysis.PrimaryManifestFile;
+                var modifiedFiles = pkg.Ecosystem switch
                 {
                     Ecosystem.Npm => await UpdateNpmManifestAsync(
                         canonicalRepoRoot,
-                        analysis.PrimaryManifestFile,
+                        targetManifestFile,
                         pkg,
                         resolvedTargetVersion,
                         cancellationToken).ConfigureAwait(false),
                     Ecosystem.NuGet => await UpdateNuGetManifestAsync(
                         canonicalRepoRoot,
-                        analysis.PrimaryManifestFile,
+                        targetManifestFile,
                         pkg,
                         resolvedTargetVersion,
                         cancellationToken).ConfigureAwait(false),
                     Ecosystem.Docker => await UpdateDockerfileManifestAsync(
                         canonicalRepoRoot,
-                        analysis.PrimaryManifestFile,
+                        targetManifestFile,
                         pkg,
                         resolvedTargetVersion,
                         cancellationToken).ConfigureAwait(false),
-                    _ => throw new NotSupportedException($"Unsupported ecosystem '{analysis.Ecosystem}'.")
+                    _ => throw new NotSupportedException($"Unsupported ecosystem '{pkg.Ecosystem}'.")
                 };
 
                 if (modifiedFiles.Count == 0)
@@ -127,7 +128,10 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
                     continue;
                 }
 
-                var updatedPkg = BuildUpdatedPackageResult(pkg, resolvedTargetVersion, analysis.TargetRuntime);
+                var projectRuntime = !string.IsNullOrWhiteSpace(pkg.ManifestId) && analysis.Projects is { Count: > 0 }
+                    ? analysis.Projects.FirstOrDefault(p => string.Equals(p.ManifestId, pkg.ManifestId, StringComparison.Ordinal))?.TargetRuntime
+                    : analysis.TargetRuntime;
+                var updatedPkg = BuildUpdatedPackageResult(pkg, resolvedTargetVersion, projectRuntime);
                 updatedPackageMap[pkg.Id] = updatedPkg;
 
                 results.Add(new PackageUpdateItemResult(
@@ -633,6 +637,31 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             .Select(pkg => updatedPackageMap.TryGetValue(pkg.Id, out var updated) ? updated : pkg)
             .ToList();
 
+        var nextSummary = ComputeSummary(nextPackages);
+        IReadOnlyList<ProjectAnalysisSummary>? nextProjects = null;
+        if (original.Projects is { Count: > 0 })
+        {
+            nextProjects = original.Projects
+                .Select(project =>
+                {
+                    var projectPackages = nextPackages
+                        .Where(p => string.Equals(p.ManifestId, project.ManifestId, StringComparison.Ordinal))
+                        .ToList();
+                    return project with { Summary = ComputeSummary(projectPackages) };
+                })
+                .ToList();
+        }
+
+        return original with
+        {
+            Summary = nextSummary,
+            Packages = nextPackages,
+            Projects = nextProjects
+        };
+    }
+
+    private static AnalysisSummary ComputeSummary(IReadOnlyList<PackageAnalysisResult> packages)
+    {
         var riskCounts = new Dictionary<RiskLevel, int>
         {
             [RiskLevel.Critical] = 0,
@@ -644,7 +673,7 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         var upgradeableCount = 0;
         var remainingAdvisoryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var pkg in nextPackages)
+        foreach (var pkg in packages)
         {
             riskCounts[pkg.RiskLevel]++;
             if (pkg.SemVerJump != SemVerJump.None)
@@ -660,17 +689,11 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             }
         }
 
-        var nextSummary = new AnalysisSummary(
-            TotalPackages: nextPackages.Count,
+        return new AnalysisSummary(
+            TotalPackages: packages.Count,
             UpgradeablePackages: upgradeableCount,
             RiskCounts: riskCounts,
             TotalCvesFixedByUpgrades: remainingAdvisoryIds.Count);
-
-        return original with
-        {
-            Summary = nextSummary,
-            Packages = nextPackages
-        };
     }
 
     [GeneratedRegex(@"^(?<prefix>\^|~|>=|<=|>|<|=)\s*\d", RegexOptions.CultureInvariant)]

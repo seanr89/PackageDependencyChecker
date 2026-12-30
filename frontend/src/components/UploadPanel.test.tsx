@@ -301,4 +301,81 @@ describe('UploadPanel', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /analyze dependencies/i })).toBeEnabled();
   });
+
+  it('supports discovering workspaces, Scan All, and multi-manifest submission in Mode B', async () => {
+    const user = userEvent.setup();
+    const onAnalysisStarted = vi.fn();
+
+    mockedDiscoverRepo.mockResolvedValue({
+      repoPath: '/repos/full-stack',
+      manifests: [
+        {
+          id: 'm-api',
+          ecosystem: 'nuget',
+          displayName: 'DepAnalyzer.Api',
+          primaryFile: 'backend/DepAnalyzer.Api/DepAnalyzer.Api.csproj',
+          supportingFiles: [],
+          hasLockfile: false,
+        },
+        {
+          id: 'm-web',
+          ecosystem: 'npm',
+          displayName: 'frontend',
+          primaryFile: 'frontend/package-lock.json',
+          supportingFiles: ['frontend/package.json'],
+          hasLockfile: true,
+        },
+      ],
+      workspaces: [
+        {
+          id: 'ws-sln',
+          kind: 'dotnet-solution',
+          displayName: 'PackageDependencyChecker',
+          rootFile: 'PackageDependencyChecker.slnx',
+          manifestIds: ['m-api'],
+        },
+      ],
+      warnings: [],
+    });
+    mockedStartAnalysisUpload.mockResolvedValue({
+      analysisId: 'job-multi',
+      status: 'queued',
+      eventsUrl: '/api/analysis/job-multi/events',
+      resultUrl: '/api/analysis/job-multi',
+    });
+
+    render(<UploadPanel onAnalysisStarted={onAnalysisStarted} />);
+
+    await user.type(screen.getByLabelText(/local repository path/i), '/repos/full-stack');
+    await user.click(screen.getByRole('button', { name: /discover projects/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('PackageDependencyChecker.slnx')).toBeInTheDocument();
+    });
+
+    // Click workspace card -> submits workspaceId
+    const wsBtn = screen.getByRole('button', { name: /PackageDependencyChecker/i });
+    await user.click(wsBtn);
+    expect(wsBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Analyze Workspace \(1 Project\)/i })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: /Analyze Workspace/i }));
+    await waitFor(() => {
+      expect(mockedStartAnalysisUpload).toHaveBeenCalledWith({
+        repoPath: '/repos/full-stack',
+        workspaceId: 'ws-sln',
+      });
+    });
+
+    // Click Scan All -> submits both manifestIds
+    await user.click(screen.getByRole('button', { name: /^Scan All$/i }));
+    await user.click(screen.getByRole('button', { name: /Analyze 2 Projects/i }));
+
+    await waitFor(() => {
+      expect(mockedStartAnalysisUpload).toHaveBeenLastCalledWith({
+        repoPath: '/repos/full-stack',
+        manifestIds: ['m-api', 'm-web'],
+      });
+    });
+  });
 });

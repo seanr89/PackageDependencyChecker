@@ -54,6 +54,12 @@ export interface AnalysisProgressEvent {
   errorMessage?: string;
 }
 
+export type WorkspaceKind =
+  | 'dotnet-solution'
+  | 'npm-workspace'
+  | 'pnpm-workspace'
+  | 'yarn-workspace';
+
 export interface DiscoveredManifest {
   id: string;
   ecosystem: Ecosystem;
@@ -63,15 +69,33 @@ export interface DiscoveredManifest {
   hasLockfile: boolean;
 }
 
+export interface DiscoveredWorkspace {
+  id: string;
+  kind: WorkspaceKind;
+  displayName: string;
+  rootFile: string;
+  manifestIds: string[];
+}
+
 export interface RepoDiscoveryResponse {
   repoPath: string;
   manifests: DiscoveredManifest[];
   warnings: string[];
+  workspaces?: DiscoveredWorkspace[];
 }
 
 export interface DirectoryPickResponse {
   cancelled: boolean;
   repoPath: string | null;
+}
+
+export interface ProjectAnalysisSummary {
+  manifestId: string;
+  projectName: string;
+  ecosystem: Ecosystem;
+  primaryManifestFile: string;
+  targetRuntime?: string;
+  summary: AnalysisSummary;
 }
 
 export interface AnalysisResponse {
@@ -85,6 +109,7 @@ export interface AnalysisResponse {
   warnings: AnalysisWarning[];
   repoPath?: string;
   primaryManifestFile?: string;
+  projects?: ProjectAnalysisSummary[];
 }
 
 export interface AnalysisSummary {
@@ -114,6 +139,9 @@ export interface PackageAnalysisResult {
   repositoryUrl?: string;
   releaseNotesUrl?: string;
   health?: PackageHealth | null;
+  projectName?: string | null;
+  manifestId?: string | null;
+  manifestFile?: string | null;
 }
 
 export interface PackageHealth {
@@ -157,6 +185,8 @@ export interface ReportExportRequest {
   analysisId: string;
   format: 'markdown' | 'html' | 'json';
   minRiskLevel?: RiskLevel;
+  projectManifestId?: string;
+  groupByProject?: boolean;
 }
 
 export type PackageUpdateStatus = 'updated' | 'skipped' | 'failed';

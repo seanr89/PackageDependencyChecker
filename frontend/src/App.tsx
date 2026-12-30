@@ -32,7 +32,11 @@ import type {
   RiskLevel,
 } from './types/analysis';
 import { generatePrDescription } from './utils/prDescription';
-import { type CveSeverityBucket, isQuickWin } from './utils/risk';
+import {
+  computeSummaryForPackages,
+  type CveSeverityBucket,
+  isQuickWin,
+} from './utils/risk';
 
 type ViewState = 'upload' | 'progress' | 'dashboard';
 
@@ -64,6 +68,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [riskTierFilter, setRiskTierFilter] = useState<RiskLevel | null>(null);
   const [cveSeverityFilter, setCveSeverityFilter] = useState<CveSeverityBucket | null>(null);
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [quickWinsOnly, setQuickWinsOnly] = useState(false);
   const [upgradeableOnly, setUpgradeableOnly] = useState(false);
   const [directOnly, setDirectOnly] = useState(false);
@@ -90,10 +95,42 @@ export function App() {
     [analysis, selectedPackageId],
   );
 
+  const projectScopedPackages = useMemo(() => {
+    if (!analysis) {
+      return [];
+    }
+    if (!projectFilter) {
+      return analysis.packages;
+    }
+    return analysis.packages.filter((pkg) => pkg.manifestId === projectFilter);
+  }, [analysis, projectFilter]);
+
+  const activeSummary = useMemo(() => {
+    if (!analysis) {
+      return null;
+    }
+    if (!projectFilter) {
+      return analysis.summary;
+    }
+    const matchingProject = analysis.projects?.find((p) => p.manifestId === projectFilter);
+    return matchingProject ? matchingProject.summary : computeSummaryForPackages(projectScopedPackages);
+  }, [analysis, projectFilter, projectScopedPackages]);
+
+  const headerEcosystems = useMemo(() => {
+    if (!analysis) {
+      return [];
+    }
+    if (analysis.projects && analysis.projects.length > 1) {
+      return Array.from(new Set(analysis.projects.map((p) => p.ecosystem)));
+    }
+    return [analysis.ecosystem];
+  }, [analysis]);
+
   const resetFilters = () => {
     setSearchQuery('');
     setRiskTierFilter(null);
     setCveSeverityFilter(null);
+    setProjectFilter(null);
     setQuickWinsOnly(false);
     setUpgradeableOnly(false);
     setDirectOnly(false);
@@ -203,6 +240,7 @@ export function App() {
     setSearchQuery('');
     setRiskTierFilter(null);
     setCveSeverityFilter(null);
+    setProjectFilter(null);
     setQuickWinsOnly(false);
     setUpgradeableOnly(false);
     setDirectOnly(false);
@@ -241,7 +279,7 @@ export function App() {
     if (!analysis) {
       return;
     }
-    const quickWins = analysis.packages.filter(isQuickWin);
+    const quickWins = projectScopedPackages.filter(isQuickWin);
     if (quickWins.length === 0) {
       return;
     }
@@ -342,23 +380,21 @@ export function App() {
               <h1 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
                 DepCheck
               </h1>
-              {analysis && (
-                <span
-                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                    analysis.ecosystem === 'npm'
-                      ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
-                      : analysis.ecosystem === 'nuget'
-                        ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
-                        : 'bg-sky-50 text-sky-700 ring-sky-600/20'
-                  }`}
-                >
-                  {analysis.ecosystem === 'npm'
-                    ? 'npm'
-                    : analysis.ecosystem === 'nuget'
-                      ? 'NuGet'
-                      : 'Docker'}
-                </span>
-              )}
+              {analysis &&
+                headerEcosystems.map((eco) => (
+                  <span
+                    key={eco}
+                    className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${
+                      eco === 'npm'
+                        ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                        : eco === 'nuget'
+                          ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                          : 'bg-sky-50 text-sky-700 ring-sky-600/20'
+                    }`}
+                  >
+                    {eco === 'npm' ? 'npm' : eco === 'nuget' ? 'NuGet' : 'Docker'}
+                  </span>
+                ))}
             </div>
           </div>
 
@@ -378,7 +414,13 @@ export function App() {
             </button>
             {view !== 'upload' && !showGuide && (
               <>
-                {analysis && analysisId && <ExportMenu analysisId={analysisId} />}
+                {analysis && analysisId && (
+                  <ExportMenu
+                    analysisId={analysisId}
+                    projects={analysis.projects}
+                    activeProjectFilter={projectFilter}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={handleReset}
@@ -436,6 +478,15 @@ export function App() {
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
                   Scan ID: <span className="font-mono">{analysisId}</span>
+                  {analysis.projects && analysis.projects.length > 1 ? (
+                    <>
+                      {' · '}
+                      <span className="font-medium text-slate-700">
+                        {analysis.projects.length}
+                      </span>{' '}
+                      projects
+                    </>
+                  ) : null}
                   {' · '}
                   <span className="font-medium text-slate-700">
                     {analysis.summary.totalPackages}
@@ -490,8 +541,11 @@ export function App() {
             )}
 
             <SummaryCards
-              summary={analysis.summary}
-              packages={analysis.packages}
+              summary={activeSummary ?? analysis.summary}
+              packages={projectScopedPackages}
+              projects={analysis.projects}
+              projectFilter={projectFilter}
+              onSelectProject={setProjectFilter}
               riskTierFilter={riskTierFilter}
               quickWinsOnly={quickWinsOnly}
               kevOnly={kevOnly}
@@ -502,7 +556,7 @@ export function App() {
               quickWinsPrCopyStatus={quickWinsPrCopyStatus}
               onCopyQuickWinsPr={() =>
                 void handleCopyPrMarkdown(
-                  analysis.packages.filter(isQuickWin),
+                  projectScopedPackages.filter(isQuickWin),
                   true,
                   setQuickWinsPrCopyStatus,
                 )
@@ -511,7 +565,7 @@ export function App() {
             />
 
             <RiskMatrix
-              packages={analysis.packages}
+              packages={projectScopedPackages}
               riskTierFilter={riskTierFilter}
               cveSeverityFilter={cveSeverityFilter}
               onSelectCell={handleSelectMatrixCell}
@@ -520,6 +574,9 @@ export function App() {
 
             <DependencyTable
               packages={analysis.packages}
+              projects={analysis.projects}
+              projectFilter={projectFilter}
+              onProjectFilterChange={setProjectFilter}
               searchQuery={searchQuery}
               riskTierFilter={riskTierFilter}
               cveSeverityFilter={cveSeverityFilter}
@@ -578,7 +635,7 @@ export function App() {
               canUpdate={Boolean(analysis.repoPath)}
               isUpdating={Boolean(selectedPackage && updatingPackageIds.has(selectedPackage.id))}
               onUpdatePackage={(pkg) => handleUpdatePackages([pkg])}
-              primaryManifestFile={analysis.primaryManifestFile}
+              primaryManifestFile={selectedPackage?.manifestFile ?? analysis.primaryManifestFile}
             />
           </div>
         )}

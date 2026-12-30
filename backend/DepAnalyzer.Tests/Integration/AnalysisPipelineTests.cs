@@ -759,6 +759,18 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
 
             return Task.FromResult(loaded);
         }
+
+        public Task<LoadedRepoManifestBatch> LoadManifestsAsync(
+            string repoPath,
+            IReadOnlyCollection<string> manifestIds,
+            string? workspaceId = null,
+            bool scanAll = false,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LoadedRepoManifestBatch(
+                RepoPath: repoPath,
+                WorkspaceName: null,
+                Manifests: [loaded],
+                Warnings: []));
     }
 
     [Fact]
@@ -916,6 +928,134 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         Assert.Equal(0.88, adv.EpssScore);
         Assert.Equal(0.99, adv.EpssPercentile);
         Assert.Equal("2024-05-10", adv.KevDateAdded);
+    }
+
+    [Fact]
+    public async Task Upload_MultiProjectScanAll_DeduplicatesExternalLookupsAcrossProjects()
+    {
+        var tempRepo = Path.Combine(Path.GetTempPath(), $"depcheck-multi-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tempRepo, "web"));
+        Directory.CreateDirectory(Path.Combine(tempRepo, "admin"));
+        Directory.CreateDirectory(Path.Combine(tempRepo, "api"));
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(tempRepo, "web", "package.json"), """
+                {"name":"web","dependencies":{"lodash":"4.17.20"}}
+                """);
+            await File.WriteAllTextAsync(Path.Combine(tempRepo, "admin", "package.json"), """
+                {"name":"admin","dependencies":{"lodash":"4.17.20"}}
+                """);
+            await File.WriteAllTextAsync(Path.Combine(tempRepo, "api", "Api.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Newtonsoft.Json" Version="12.0.3" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var npmLookupCount = 0;
+            var nugetLookupCount = 0;
+            var advisoryQueryCount = 0;
+            var changelogQueryCount = 0;
+
+            using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureServices(services =>
+                {
+                    services.RemoveAll<IRegistryClient>();
+                    services.RemoveAll<IAdvisoryClient>();
+                    services.RemoveAll<IAdvisoryEnrichmentClient>();
+                    services.RemoveAll<IChangelogAnalyzer>();
+                    services.RemoveAll<IPackageHealthAnalyzer>();
+                    services.RemoveAll<IUsageScanner>();
+
+                    services.AddSingleton<IRegistryClient>(new FakeRegistryClient(
+                        Ecosystem.Npm,
+                        queries =>
+                        {
+                            npmLookupCount += queries.Count;
+                            return new RegistryBatchResult(
+                                queries.ToDictionary(
+                                    q => q.PackageKey,
+                                    q => new RegistryLookupResult(
+                                        q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                        LatestVersion: "4.17.21",
+                                        LatestCompatibleVersion: "4.17.21",
+                                        IsRuntimeCompatible: true)),
+                                []);
+                        }));
+                    services.AddSingleton<IRegistryClient>(new FakeRegistryClient(
+                        Ecosystem.NuGet,
+                        queries =>
+                        {
+                            nugetLookupCount += queries.Count;
+                            return new RegistryBatchResult(
+                                queries.ToDictionary(
+                                    q => q.PackageKey,
+                                    q => new RegistryLookupResult(
+                                        q.PackageKey, q.Name, Ecosystem.NuGet, q.CurrentVersion,
+                                        LatestVersion: "13.0.3",
+                                        LatestCompatibleVersion: "13.0.3",
+                                        IsRuntimeCompatible: true)),
+                                []);
+                        }));
+                    services.AddSingleton<IAdvisoryClient>(new FakeAdvisoryClient(queries =>
+                    {
+                        advisoryQueryCount += queries.Count;
+                        return new AdvisoryLookupResult(
+                            new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(),
+                            0,
+                            []);
+                    }));
+                    services.AddSingleton<IChangelogAnalyzer>(new FakeChangelogAnalyzer(queries =>
+                    {
+                        changelogQueryCount += queries.Count;
+                        return new ChangelogAnalysisResult(
+                            new Dictionary<string, PackageChangelogResult>(),
+                            []);
+                    }));
+                });
+            });
+
+            using var client = factory.CreateClient();
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(tempRepo), "repoPath");
+            form.Add(new StringContent("true"), "scanAll");
+
+            using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+            var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+            await WaitForCompletionAsync(client, accepted.ResultUrl);
+            using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+            var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+            Assert.NotNull(analysis.Projects);
+            Assert.Equal(3, analysis.Projects.Count);
+            Assert.Equal(3, analysis.Packages.Count); // web/lodash, admin/lodash, api/Newtonsoft.Json
+            Assert.All(analysis.Packages, p =>
+            {
+                Assert.False(string.IsNullOrWhiteSpace(p.ProjectName));
+                Assert.False(string.IsNullOrWhiteSpace(p.ManifestId));
+                Assert.False(string.IsNullOrWhiteSpace(p.ManifestFile));
+                Assert.Contains("::", p.Id);
+            });
+
+            // Shared lodash@4.17.20 across web + admin must only be looked up ONCE!
+            Assert.Equal(1, npmLookupCount);
+            Assert.Equal(1, nugetLookupCount);
+            Assert.Equal(2, advisoryQueryCount);   // 1 lodash + 1 Newtonsoft.Json
+            Assert.Equal(2, changelogQueryCount);  // 1 lodash + 1 Newtonsoft.Json
+        }
+        finally
+        {
+            if (Directory.Exists(tempRepo))
+            {
+                Directory.Delete(tempRepo, recursive: true);
+            }
+        }
     }
 
     private sealed class FakeAdvisoryEnrichmentClient(

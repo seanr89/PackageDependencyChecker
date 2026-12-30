@@ -849,4 +849,86 @@ public sealed class ReportGeneratorTests : IClassFixture<WebApplicationFactory<P
                     AnalysisStage.Changelogs,
                     "GitHub API rate limit reached.")
             ]);
+
+    [Fact]
+    public void Generate_MultiProjectReport_IncludesProjectsOverview_SupportsFilteringGroupingAndHtmlEncoding()
+    {
+        var baseFixture = CreateFullFixture();
+        var projA = new ProjectAnalysisSummary(
+            ManifestId: "m-api",
+            ProjectName: "Api <script>alert(1)</script>",
+            Ecosystem: Ecosystem.NuGet,
+            PrimaryManifestFile: "backend/Api/Api.csproj",
+            TargetRuntime: "net8.0",
+            Summary: new AnalysisSummary(1, 1, new Dictionary<RiskLevel, int>
+            {
+                [RiskLevel.Critical] = 1,
+                [RiskLevel.High] = 0,
+                [RiskLevel.Medium] = 0,
+                [RiskLevel.Low] = 0
+            }, 0));
+        var projB = new ProjectAnalysisSummary(
+            ManifestId: "m-web",
+            ProjectName: "frontend",
+            Ecosystem: Ecosystem.Npm,
+            PrimaryManifestFile: "frontend/package.json",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(1, 1, new Dictionary<RiskLevel, int>
+            {
+                [RiskLevel.Critical] = 0,
+                [RiskLevel.High] = 0,
+                [RiskLevel.Medium] = 1,
+                [RiskLevel.Low] = 0
+            }, 0));
+
+        var multiAnalysis = baseFixture with
+        {
+            ProjectName = "monorepo (2 projects)",
+            Projects = [projA, projB],
+            Packages =
+            [
+                baseFixture.Packages[0] with
+                {
+                    Id = "m-api::nuget:newtonsoft.json@12.0.3",
+                    Name = "Newtonsoft.Json",
+                    Ecosystem = Ecosystem.NuGet,
+                    ProjectName = projA.ProjectName,
+                    ManifestId = projA.ManifestId,
+                    ManifestFile = projA.PrimaryManifestFile
+                },
+                baseFixture.Packages[1] with
+                {
+                    Id = "m-web::npm:date-fns@3.6.0",
+                    Name = "date-fns",
+                    Ecosystem = Ecosystem.Npm,
+                    ProjectName = projB.ProjectName,
+                    ManifestId = projB.ManifestId,
+                    ManifestFile = projB.PrimaryManifestFile
+                }
+            ]
+        };
+
+        var mdGrouped = Encoding.UTF8.GetString(
+            _generator.Generate(multiAnalysis, ReportFormat.Markdown, groupByProject: true).Content);
+        Assert.Contains("## Projects Overview", mdGrouped);
+        Assert.Contains("## Project: Api <script>alert(1)</script>", mdGrouped);
+        Assert.Contains("## Project: frontend", mdGrouped);
+
+        var htmlGrouped = Encoding.UTF8.GetString(
+            _generator.Generate(multiAnalysis, ReportFormat.Html, groupByProject: true).Content);
+        Assert.Contains("Projects Overview (2)", htmlGrouped);
+        Assert.DoesNotContain("<script>alert(1)</script>", htmlGrouped, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Api &lt;script&gt;alert(1)&lt;/script&gt;", htmlGrouped);
+
+        var mdFiltered = Encoding.UTF8.GetString(
+            _generator.Generate(multiAnalysis, ReportFormat.Markdown, projectManifestId: "m-web").Content);
+        Assert.Contains("date-fns", mdFiltered);
+        Assert.DoesNotContain("Newtonsoft.Json", mdFiltered);
+
+        var jsonFiltered = Encoding.UTF8.GetString(
+            _generator.Generate(multiAnalysis, ReportFormat.Json, projectManifestId: "m-web").Content);
+        using var doc = JsonDocument.Parse(jsonFiltered);
+        Assert.Equal(1, doc.RootElement.GetProperty("packages").GetArrayLength());
+        Assert.Equal(1, doc.RootElement.GetProperty("projects").GetArrayLength());
+    }
 }

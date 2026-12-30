@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   createColumnHelper,
   flexRender,
@@ -18,8 +18,10 @@ import {
   CheckCircle2,
   Copy,
   FileCode2,
+  FolderGit2,
   GitBranch,
   Info,
+  Layers,
   Loader2,
   PackageSearch,
   Search,
@@ -27,7 +29,11 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { PackageAnalysisResult, RiskLevel } from '../types/analysis';
+import type {
+  PackageAnalysisResult,
+  ProjectAnalysisSummary,
+  RiskLevel,
+} from '../types/analysis';
 import {
   ADVISORY_SEVERITY_STYLES,
   type CveSeverityBucket,
@@ -54,6 +60,9 @@ import {
 
 export interface DependencyTableProps {
   packages: PackageAnalysisResult[];
+  projects?: ProjectAnalysisSummary[];
+  projectFilter?: string | null;
+  onProjectFilterChange?: (manifestId: string | null) => void;
   searchQuery: string;
   riskTierFilter: RiskLevel | null;
   cveSeverityFilter: CveSeverityBucket | null;
@@ -106,6 +115,9 @@ const DEFAULT_SORT: SortingState = [
 
 export function DependencyTable({
   packages,
+  projects,
+  projectFilter = null,
+  onProjectFilterChange,
   searchQuery,
   riskTierFilter,
   cveSeverityFilter,
@@ -142,14 +154,25 @@ export function DependencyTable({
 }: DependencyTableProps) {
   const [sorting, setSorting] = useState<SortingState>(DEFAULT_SORT);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => new Set());
+  const [groupByProject, setGroupByProject] = useState(false);
   const selectAllRef = useRef<HTMLInputElement>(null);
   const epssTooltipId = useId();
+
+  const hasMultipleProjects = Boolean(projects && projects.length > 1);
+  const selectedProjectSummary = useMemo(
+    () =>
+      projectFilter && projects
+        ? projects.find((p) => p.manifestId === projectFilter) ?? null
+        : null,
+    [projectFilter, projects],
+  );
 
   const filters = useMemo(
     () => ({
       searchQuery,
       riskTierFilter,
       cveSeverityFilter,
+      projectFilter,
       quickWinsOnly,
       upgradeableOnly,
       directOnly,
@@ -163,6 +186,7 @@ export function DependencyTable({
       searchQuery,
       riskTierFilter,
       cveSeverityFilter,
+      projectFilter,
       quickWinsOnly,
       upgradeableOnly,
       directOnly,
@@ -340,6 +364,21 @@ export function DependencyTable({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1">
+                {pkg.projectName && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                      pkg.ecosystem === 'npm'
+                        ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                        : pkg.ecosystem === 'nuget'
+                          ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                          : 'bg-sky-50 text-sky-700 ring-sky-600/20'
+                    }`}
+                    title={pkg.manifestFile ?? pkg.projectName}
+                  >
+                    <FolderGit2 className="h-2.5 w-2.5" aria-hidden="true" />
+                    {pkg.projectName}
+                  </span>
+                )}
                 <span
                   className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset ${
                     pkg.isDirect
@@ -677,6 +716,28 @@ export function DependencyTable({
   const visibleColumnCount = table.getVisibleLeafColumns().length;
   const rows = table.getRowModel().rows;
 
+  const groupedRows = useMemo(() => {
+    if (!groupByProject || !hasMultipleProjects || !projects) {
+      return null;
+    }
+
+    const groups: Array<{
+      project: ProjectAnalysisSummary;
+      rows: typeof rows;
+    }> = [];
+
+    for (const project of projects) {
+      const matching = rows.filter(
+        (r) => r.original.manifestId === project.manifestId,
+      );
+      if (matching.length > 0) {
+        groups.push({ project, rows: matching });
+      }
+    }
+
+    return groups;
+  }, [groupByProject, hasMultipleProjects, projects, rows]);
+
   return (
     <section
       aria-label="Dependency upgrade table"
@@ -684,28 +745,63 @@ export function DependencyTable({
     >
       <div className="space-y-3 border-b border-slate-200 p-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="relative w-full lg:max-w-sm">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Search packages..."
-              aria-label="Search packages"
-              className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+          <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center lg:max-w-xl">
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => onSearchChange(event.target.value)}
+                placeholder="Search packages..."
+                aria-label="Search packages"
+                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {hasMultipleProjects && projects && onProjectFilterChange && (
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Filter by project"
+                  value={projectFilter ?? ''}
+                  onChange={(event) =>
+                    onProjectFilterChange(event.target.value || null)
+                  }
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 shadow-2xs focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                >
+                  <option value="">All Projects ({projects.length})</option>
+                  {projects.map((project) => (
+                    <option key={project.manifestId} value={project.manifestId}>
+                      {project.projectName} ({project.summary.totalPackages})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setGroupByProject((prev) => !prev)}
+                  aria-pressed={groupByProject}
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    groupByProject
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                  Group by Project
+                </button>
+              </div>
             )}
           </div>
 
@@ -841,6 +937,20 @@ export function DependencyTable({
               </span>{' '}
               {packages.length === 1 ? 'package' : 'packages'}
             </span>
+
+            {selectedProjectSummary && onProjectFilterChange && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-blue-800">
+                Project: {selectedProjectSummary.projectName}
+                <button
+                  type="button"
+                  onClick={() => onProjectFilterChange(null)}
+                  aria-label={`Remove project filter ${selectedProjectSummary.projectName}`}
+                  className="rounded-full p-0.5 hover:bg-blue-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            )}
 
             {riskTierFilter && (
               <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-800">
@@ -1158,6 +1268,81 @@ export function DependencyTable({
                   </div>
                 </td>
               </tr>
+            ) : groupedRows ? (
+              groupedRows.map(({ project, rows: projectRows }) => (
+                <Fragment key={project.manifestId}>
+                  <tr className="bg-slate-100/90">
+                    <td
+                      colSpan={visibleColumnCount}
+                      className="px-3 py-2 text-xs font-semibold text-slate-800"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <FolderGit2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                        <span>{project.projectName}</span>
+                        <span
+                          className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset ${
+                            project.ecosystem === 'npm'
+                              ? 'bg-amber-50 text-amber-800 ring-amber-600/20'
+                              : project.ecosystem === 'nuget'
+                                ? 'bg-indigo-50 text-indigo-700 ring-indigo-600/20'
+                                : 'bg-sky-50 text-sky-700 ring-sky-600/20'
+                          }`}
+                        >
+                          {project.ecosystem === 'npm'
+                            ? 'npm'
+                            : project.ecosystem === 'nuget'
+                              ? 'NuGet'
+                              : 'Docker'}
+                        </span>
+                        <span className="font-mono text-[11px] font-normal text-slate-500">
+                          {project.primaryManifestFile}
+                        </span>
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold tabular-nums text-slate-600 ring-1 ring-inset ring-slate-200">
+                          {projectRows.length}{' '}
+                          {projectRows.length === 1 ? 'package' : 'packages'}
+                        </span>
+                      </div>
+                    </td>
+                  </tr>
+                  {projectRows.map((row) => {
+                    const pkg = row.original;
+                    const isSelected = selectedPackageId === pkg.id;
+
+                    return (
+                      <tr
+                        key={row.id}
+                        tabIndex={0}
+                        data-package-id={pkg.id}
+                        aria-selected={isSelected}
+                        onClick={() => onSelectPackage(pkg)}
+                        onKeyDown={(event) => {
+                          if (
+                            event.target === event.currentTarget &&
+                            (event.key === 'Enter' || event.key === ' ')
+                          ) {
+                            event.preventDefault();
+                            onSelectPackage(pkg);
+                          }
+                        }}
+                        className={`cursor-pointer transition-colors focus:outline-none focus-visible:bg-blue-50/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
+                          isSelected
+                            ? 'bg-blue-50/80 hover:bg-blue-50'
+                            : 'bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        {row.getVisibleCells().map((cell) => (
+                          <td key={cell.id} className="px-3 py-3 align-middle">
+                            {flexRender(
+                              cell.column.columnDef.cell,
+                              cell.getContext(),
+                            )}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))
             ) : (
               rows.map((row) => {
                 const pkg = row.original;

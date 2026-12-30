@@ -419,4 +419,20 @@ describe('PackageDetailDrawer', () => {
     expect(within(dialog).getByText('EPSS 87.5%')).toBeInTheDocument();
     expect(within(dialog).getByText('(99.2% percentile)')).toBeInTheDocument();
   });
+
+  it('displays project badge when package belongs to a multi-project scan', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          projectName: 'DepAnalyzer.Api',
+          manifestId: 'm-api',
+          manifestFile: 'backend/DepAnalyzer.Api/DepAnalyzer.Api.csproj',
+        })}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Project: DepAnalyzer.Api')).toBeInTheDocument();
+  });
 });

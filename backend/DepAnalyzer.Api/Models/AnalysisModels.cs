@@ -128,6 +128,14 @@ public sealed record AnalysisWarning(
     string Message,
     string? PackageName = null);
 
+public sealed record ProjectAnalysisSummary(
+    string ManifestId,
+    string ProjectName,
+    Ecosystem Ecosystem,
+    string PrimaryManifestFile,
+    string? TargetRuntime,
+    AnalysisSummary Summary);
+
 public sealed record AnalysisResponse(
     string AnalysisId,
     DateTimeOffset GeneratedAtUtc,
@@ -138,7 +146,8 @@ public sealed record AnalysisResponse(
     IReadOnlyList<PackageAnalysisResult> Packages,
     IReadOnlyList<AnalysisWarning> Warnings,
     string? RepoPath = null,
-    string? PrimaryManifestFile = null);
+    string? PrimaryManifestFile = null,
+    IReadOnlyList<ProjectAnalysisSummary>? Projects = null);
 
 public sealed record AnalysisSummary(
     int TotalPackages,
@@ -165,7 +174,10 @@ public sealed record PackageAnalysisResult(
     IReadOnlyList<UsageLocation> UsageLocations,
     string? RepositoryUrl = null,
     string? ReleaseNotesUrl = null,
-    PackageHealth? Health = null);
+    PackageHealth? Health = null,
+    string? ProjectName = null,
+    string? ManifestId = null,
+    string? ManifestFile = null);
 
 public sealed record PackageHealth(
     bool IsDeprecated = false,

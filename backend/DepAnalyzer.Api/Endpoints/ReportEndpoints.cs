@@ -128,7 +128,9 @@ public static class ReportEndpoints
         var report = reportGenerator.Generate(
             snapshot.Result,
             exportRequest.Format,
-            exportRequest.MinRiskLevel);
+            exportRequest.MinRiskLevel,
+            exportRequest.ProjectManifestId,
+            exportRequest.GroupByProject);
 
         return Results.File(report.Content, report.ContentType, report.FileName);
     }
