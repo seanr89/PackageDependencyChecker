@@ -1,5 +1,6 @@
 import type {
   AdvisorySeverity,
+  AnalysisSummary,
   PackageAnalysisResult,
   RiskLevel,
   SecurityAdvisory,
@@ -22,6 +23,7 @@ export interface DashboardFilters {
   searchQuery: string;
   riskTierFilter: RiskLevel | null;
   cveSeverityFilter: CveSeverityBucket | null;
+  projectFilter?: string | null;
   quickWinsOnly: boolean;
   upgradeableOnly: boolean;
   directOnly: boolean;
@@ -291,6 +293,7 @@ export function hasActiveFilters(filters: DashboardFilters): boolean {
     filters.searchQuery.trim().length > 0 ||
     filters.riskTierFilter !== null ||
     filters.cveSeverityFilter !== null ||
+    Boolean(filters.projectFilter) ||
     filters.quickWinsOnly ||
     filters.upgradeableOnly ||
     filters.directOnly ||
@@ -312,6 +315,9 @@ export function filterPackages(
   const normalizedQuery = filters.searchQuery.trim().toLowerCase();
 
   return packages.filter((pkg) => {
+    if (filters.projectFilter && pkg.manifestId !== filters.projectFilter) {
+      return false;
+    }
     if (normalizedQuery && !pkg.name.toLowerCase().includes(normalizedQuery)) {
       return false;
     }
@@ -350,6 +356,37 @@ export function filterPackages(
     }
     return true;
   });
+}
+
+export function computeSummaryForPackages(packages: PackageAnalysisResult[]): AnalysisSummary {
+  const riskCounts: Record<RiskLevel, number> = {
+    Critical: 0,
+    High: 0,
+    Medium: 0,
+    Low: 0,
+  };
+
+  let upgradeablePackages = 0;
+  const fixedAdvisoryIds = new Set<string>();
+
+  for (const pkg of packages) {
+    riskCounts[pkg.riskLevel] = (riskCounts[pkg.riskLevel] ?? 0) + 1;
+    if (pkg.semVerJump !== 'None') {
+      upgradeablePackages += 1;
+      for (const adv of pkg.securityAdvisories) {
+        if (adv.fixedInVersion) {
+          fixedAdvisoryIds.add(adv.id);
+        }
+      }
+    }
+  }
+
+  return {
+    totalPackages: packages.length,
+    upgradeablePackages,
+    riskCounts,
+    totalCvesFixedByUpgrades: fixedAdvisoryIds.size,
+  };
 }
 
 export const RISK_LEVEL_STYLES: Record<

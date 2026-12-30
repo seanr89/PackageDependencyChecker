@@ -135,6 +135,9 @@ export interface StartAnalysisUploadInput {
   files?: File[];
   repoPath?: string;
   manifestId?: string;
+  manifestIds?: string[];
+  workspaceId?: string;
+  scanAll?: boolean;
 }
 
 export async function startAnalysisUpload(
@@ -156,6 +159,24 @@ export async function startAnalysisUpload(
   const trimmedManifestId = input.manifestId?.trim();
   if (trimmedManifestId) {
     formData.append('manifestId', trimmedManifestId);
+  }
+
+  if (input.manifestIds && input.manifestIds.length > 0) {
+    for (const id of input.manifestIds) {
+      const trimmed = id.trim();
+      if (trimmed) {
+        formData.append('manifestIds', trimmed);
+      }
+    }
+  }
+
+  const trimmedWorkspaceId = input.workspaceId?.trim();
+  if (trimmedWorkspaceId) {
+    formData.append('workspaceId', trimmedWorkspaceId);
+  }
+
+  if (input.scanAll) {
+    formData.append('scanAll', 'true');
   }
 
   const response = await fetch(buildUrl('/api/analyze/upload'), {

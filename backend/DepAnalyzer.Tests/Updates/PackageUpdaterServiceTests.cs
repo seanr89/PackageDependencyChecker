@@ -342,4 +342,112 @@ public sealed class PackageUpdaterServiceTests : IDisposable
                 analysis,
                 new PackageUpdateRequest([new PackageUpdateTargetRequest("npm:lodash@4.17.20")])));
     }
+
+    [Fact]
+    public async Task UpdatePackagesAsync_MultiProjectMixedEcosystem_UpdatesEachProjectManifestAndRecalculatesRollups()
+    {
+        var webDir = Path.Combine(_tempDir, "web");
+        var apiDir = Path.Combine(_tempDir, "api");
+        Directory.CreateDirectory(webDir);
+        Directory.CreateDirectory(apiDir);
+
+        await File.WriteAllTextAsync(Path.Combine(webDir, "package.json"), """
+            {
+              "name": "web",
+              "dependencies": {
+                "lodash": "^4.17.20"
+              }
+            }
+            """);
+        await File.WriteAllTextAsync(Path.Combine(apiDir, "Api.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Newtonsoft.Json" Version="13.0.1" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var npmPkg = new PackageAnalysisResult(
+            Id: "m-web::npm:lodash@4.17.20",
+            Name: "lodash",
+            Ecosystem: Ecosystem.Npm,
+            CurrentVersion: "4.17.20",
+            LatestVersion: "4.17.21",
+            LatestCompatibleVersion: "4.17.21",
+            SemVerJump: SemVerJump.Patch,
+            IsDirect: true,
+            Scope: DependencyScope.Runtime,
+            DependencyChain: ["web", "lodash"],
+            RiskLevel: RiskLevel.Low,
+            RiskScore: 20,
+            RiskFactors: [],
+            SecurityAdvisories: [],
+            BreakingChanges: [],
+            UsageLocations: [],
+            ProjectName: "web",
+            ManifestId: "m-web",
+            ManifestFile: "web/package.json");
+
+        var nugetPkg = new PackageAnalysisResult(
+            Id: "m-api::nuget:newtonsoft.json@13.0.1",
+            Name: "Newtonsoft.Json",
+            Ecosystem: Ecosystem.NuGet,
+            CurrentVersion: "13.0.1",
+            LatestVersion: "13.0.3",
+            LatestCompatibleVersion: "13.0.3",
+            SemVerJump: SemVerJump.Patch,
+            IsDirect: true,
+            Scope: DependencyScope.Runtime,
+            DependencyChain: ["Api", "Newtonsoft.Json"],
+            RiskLevel: RiskLevel.Low,
+            RiskScore: 20,
+            RiskFactors: [],
+            SecurityAdvisories: [],
+            BreakingChanges: [],
+            UsageLocations: [],
+            ProjectName: "Api",
+            ManifestId: "m-api",
+            ManifestFile: "api/Api.csproj");
+
+        var analysis = new AnalysisResponse(
+            AnalysisId: "multi-update",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "monorepo (2 projects)",
+            TargetRuntime: null,
+            Summary: new AnalysisSummary(2, 2, new Dictionary<RiskLevel, int>
+            {
+                [RiskLevel.Critical] = 0,
+                [RiskLevel.High] = 0,
+                [RiskLevel.Medium] = 0,
+                [RiskLevel.Low] = 2
+            }, 0),
+            Packages: [npmPkg, nugetPkg],
+            Warnings: [],
+            RepoPath: _tempDir,
+            PrimaryManifestFile: null,
+            Projects:
+            [
+                new ProjectAnalysisSummary("m-web", "web", Ecosystem.Npm, "web/package.json", null,
+                    new AnalysisSummary(1, 1, new Dictionary<RiskLevel, int> { [RiskLevel.Low] = 1 }, 0)),
+                new ProjectAnalysisSummary("m-api", "Api", Ecosystem.NuGet, "api/Api.csproj", "net8.0",
+                    new AnalysisSummary(1, 1, new Dictionary<RiskLevel, int> { [RiskLevel.Low] = 1 }, 0))
+            ]);
+
+        var response = await _updater.UpdatePackagesAsync(
+            analysis,
+            new PackageUpdateRequest(
+            [
+                new PackageUpdateTargetRequest(npmPkg.Id, "4.17.21"),
+                new PackageUpdateTargetRequest(nugetPkg.Id, "13.0.3")
+            ]));
+
+        Assert.All(response.Results, r => Assert.Equal(PackageUpdateStatus.Updated, r.Status));
+        Assert.Contains("^4.17.21", await File.ReadAllTextAsync(Path.Combine(webDir, "package.json")));
+        Assert.Contains("Version=\"13.0.3\"", await File.ReadAllTextAsync(Path.Combine(apiDir, "Api.csproj")));
+        Assert.Equal(0, response.Analysis.Summary.UpgradeablePackages);
+        Assert.NotNull(response.Analysis.Projects);
+        Assert.All(response.Analysis.Projects, p => Assert.Equal(0, p.Summary.UpgradeablePackages));
+    }
 }

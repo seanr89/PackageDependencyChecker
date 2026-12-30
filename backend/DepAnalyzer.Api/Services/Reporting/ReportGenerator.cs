@@ -30,26 +30,45 @@ public sealed class ReportGenerator : IReportGenerator
     public GeneratedReport Generate(
         AnalysisResponse analysis,
         ReportFormat format,
-        RiskLevel? minRiskLevel = null)
+        RiskLevel? minRiskLevel = null,
+        string? projectManifestId = null,
+        bool groupByProject = false)
     {
         ArgumentNullException.ThrowIfNull(analysis);
 
-        var filteredPackages = FilterPackages(analysis.Packages, minRiskLevel);
+        var normalizedProjectId = string.IsNullOrWhiteSpace(projectManifestId)
+            ? null
+            : projectManifestId.Trim();
+        var selectedProject = normalizedProjectId is not null
+            ? analysis.Projects?.FirstOrDefault(p =>
+                string.Equals(p.ManifestId, normalizedProjectId, StringComparison.Ordinal))
+            : null;
+        var filteredPackages = FilterPackages(analysis.Packages, minRiskLevel, normalizedProjectId);
 
         return format switch
         {
             ReportFormat.Markdown => new GeneratedReport(
-                Encoding.UTF8.GetBytes(BuildMarkdown(analysis, filteredPackages, minRiskLevel)),
+                Encoding.UTF8.GetBytes(BuildMarkdown(analysis, filteredPackages, minRiskLevel, selectedProject, groupByProject)),
                 MarkdownContentType,
                 BuildSafeFileName(analysis, ".md")),
 
             ReportFormat.Html => new GeneratedReport(
-                Encoding.UTF8.GetBytes(BuildHtml(analysis, filteredPackages, minRiskLevel)),
+                Encoding.UTF8.GetBytes(BuildHtml(analysis, filteredPackages, minRiskLevel, selectedProject, groupByProject)),
                 HtmlContentType,
                 BuildSafeFileName(analysis, ".html")),
 
             ReportFormat.Json => new GeneratedReport(
-                JsonSerializer.SerializeToUtf8Bytes(analysis with { Packages = filteredPackages }, JsonOptions),
+                JsonSerializer.SerializeToUtf8Bytes(
+                    analysis with
+                    {
+                        Packages = filteredPackages,
+                        Projects = normalizedProjectId is not null && analysis.Projects is not null
+                            ? analysis.Projects
+                                .Where(p => string.Equals(p.ManifestId, normalizedProjectId, StringComparison.Ordinal))
+                                .ToList()
+                            : analysis.Projects
+                    },
+                    JsonOptions),
                 JsonContentType,
                 BuildSafeFileName(analysis, ".json")),
 
@@ -59,17 +78,24 @@ public sealed class ReportGenerator : IReportGenerator
 
     private static IReadOnlyList<PackageAnalysisResult> FilterPackages(
         IReadOnlyList<PackageAnalysisResult> packages,
-        RiskLevel? minRiskLevel)
+        RiskLevel? minRiskLevel,
+        string? projectManifestId)
     {
-        if (minRiskLevel is null)
+        IEnumerable<PackageAnalysisResult> query = packages;
+
+        if (!string.IsNullOrWhiteSpace(projectManifestId))
         {
-            return packages;
+            query = query.Where(p =>
+                string.Equals(p.ManifestId, projectManifestId, StringComparison.Ordinal));
         }
 
-        var minRank = GetRiskRank(minRiskLevel.Value);
-        return packages
-            .Where(p => GetRiskRank(p.RiskLevel) >= minRank)
-            .ToArray();
+        if (minRiskLevel is not null)
+        {
+            var minRank = GetRiskRank(minRiskLevel.Value);
+            query = query.Where(p => GetRiskRank(p.RiskLevel) >= minRank);
+        }
+
+        return query.ToArray();
     }
 
     private static int GetRiskRank(RiskLevel riskLevel) => riskLevel switch
@@ -208,10 +234,14 @@ public sealed class ReportGenerator : IReportGenerator
     private static string BuildMarkdown(
         AnalysisResponse analysis,
         IReadOnlyList<PackageAnalysisResult> filteredPackages,
-        RiskLevel? minRiskLevel)
+        RiskLevel? minRiskLevel,
+        ProjectAnalysisSummary? selectedProject,
+        bool groupByProject)
     {
         var sb = new StringBuilder();
-        var ecosystemLabel = FormatEcosystemLabel(analysis.Ecosystem);
+        var ecosystemLabel = analysis.Projects is { Count: > 1 }
+            ? string.Join(", ", analysis.Projects.Select(p => FormatEcosystemLabel(p.Ecosystem)).Distinct(StringComparer.Ordinal))
+            : FormatEcosystemLabel(analysis.Ecosystem);
 
         sb.Append("# Dependency Upgrade Risk Report — ");
         sb.AppendLine(MdInline(analysis.ProjectName));
@@ -223,6 +253,10 @@ public sealed class ReportGenerator : IReportGenerator
         if (!string.IsNullOrWhiteSpace(analysis.TargetRuntime))
         {
             sb.Append($"  \n- **Target Runtime:** `{MdCode(analysis.TargetRuntime)}`");
+        }
+        if (selectedProject is not null)
+        {
+            sb.Append($"  \n- **Project Filter:** `{MdCode(selectedProject.ProjectName)}` (`{MdCode(selectedProject.PrimaryManifestFile)}`)");
         }
         if (minRiskLevel is not null)
         {
@@ -246,6 +280,21 @@ public sealed class ReportGenerator : IReportGenerator
         sb.AppendLine($"| CVEs Fixed by Upgrades | {analysis.Summary.TotalCvesFixedByUpgrades} |");
         sb.AppendLine($"| Known Exploited (CISA KEV) | {kevCount} |");
         sb.AppendLine();
+
+        // Projects Overview Table (multi-project scans)
+        if (analysis.Projects is { Count: > 1 })
+        {
+            sb.AppendLine("## Projects Overview");
+            sb.AppendLine();
+            sb.AppendLine("| Project | Ecosystem | Manifest | Packages | Upgradeable | Critical | High | Medium | Low | CVEs Fixed |");
+            sb.AppendLine("| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            foreach (var proj in analysis.Projects)
+            {
+                sb.AppendLine(
+                    $"| **{MdTableCell(proj.ProjectName)}** | {FormatEcosystemLabel(proj.Ecosystem)} | `{MdTableCell(proj.PrimaryManifestFile)}` | {proj.Summary.TotalPackages} | {proj.Summary.UpgradeablePackages} | {GetRiskCount(proj.Summary, RiskLevel.Critical)} | {GetRiskCount(proj.Summary, RiskLevel.High)} | {GetRiskCount(proj.Summary, RiskLevel.Medium)} | {GetRiskCount(proj.Summary, RiskLevel.Low)} | {proj.Summary.TotalCvesFixedByUpgrades} |");
+            }
+            sb.AppendLine();
+        }
 
         // Quick Wins
         var quickWins = SortPackages(filteredPackages.Where(IsQuickWin)).ToArray();
@@ -310,6 +359,29 @@ public sealed class ReportGenerator : IReportGenerator
             return sb.ToString();
         }
 
+        if (groupByProject && analysis.Projects is { Count: > 1 })
+        {
+            foreach (var proj in analysis.Projects)
+            {
+                var projPackages = SortPackages(filteredPackages.Where(p =>
+                    string.Equals(p.ManifestId, proj.ManifestId, StringComparison.Ordinal))).ToArray();
+                if (projPackages.Length == 0)
+                {
+                    continue;
+                }
+
+                sb.AppendLine($"## Project: {MdInline(proj.ProjectName)} ({FormatEcosystemLabel(proj.Ecosystem)} · `{MdCode(proj.PrimaryManifestFile)}` · {projPackages.Length})");
+                sb.AppendLine();
+
+                foreach (var pkg in projPackages)
+                {
+                    AppendMarkdownPackage(sb, pkg);
+                }
+            }
+
+            return sb.ToString();
+        }
+
         foreach (var level in OrderedRiskLevels)
         {
             var group = SortPackages(filteredPackages.Where(p => p.RiskLevel == level)).ToArray();
@@ -340,6 +412,13 @@ public sealed class ReportGenerator : IReportGenerator
         sb.AppendLine();
 
         var dependencyKind = pkg.IsDirect ? "Direct" : "Transitive";
+        if (!string.IsNullOrWhiteSpace(pkg.ProjectName))
+        {
+            var manifestNote = !string.IsNullOrWhiteSpace(pkg.ManifestFile)
+                ? $" (`{MdCode(pkg.ManifestFile)}`)"
+                : string.Empty;
+            sb.AppendLine($"- **Project:** {MdInline(pkg.ProjectName)}{manifestNote}");
+        }
         sb.AppendLine($"- **Risk:** {pkg.RiskLevel} (score `{pkg.RiskScore}`/100)");
         sb.AppendLine($"- **SemVer Jump:** {pkg.SemVerJump}");
         sb.AppendLine($"- **Dependency:** {dependencyKind} (`{pkg.Scope.ToString().ToLowerInvariant()}`)");
@@ -542,10 +621,14 @@ public sealed class ReportGenerator : IReportGenerator
     private static string BuildHtml(
         AnalysisResponse analysis,
         IReadOnlyList<PackageAnalysisResult> filteredPackages,
-        RiskLevel? minRiskLevel)
+        RiskLevel? minRiskLevel,
+        ProjectAnalysisSummary? selectedProject,
+        bool groupByProject)
     {
         var sb = new StringBuilder();
-        var ecosystemLabel = FormatEcosystemLabel(analysis.Ecosystem);
+        var ecosystemLabel = analysis.Projects is { Count: > 1 }
+            ? string.Join(" / ", analysis.Projects.Select(p => FormatEcosystemLabel(p.Ecosystem)).Distinct(StringComparer.Ordinal))
+            : FormatEcosystemLabel(analysis.Ecosystem);
         var quickWins = SortPackages(filteredPackages.Where(IsQuickWin)).ToArray();
 
         sb.AppendLine("<!DOCTYPE html>");
@@ -572,6 +655,10 @@ public sealed class ReportGenerator : IReportGenerator
         {
             sb.AppendLine($"        <span><strong>Target Runtime:</strong> <code>{H(analysis.TargetRuntime)}</code></span>");
         }
+        if (selectedProject is not null)
+        {
+            sb.AppendLine($"        <span class=\"filter-pill\">Project: {H(selectedProject.ProjectName)}</span>");
+        }
         if (minRiskLevel is not null)
         {
             sb.AppendLine($"        <span class=\"filter-pill\">Filter: {H(minRiskLevel.Value.ToString())}+ ({filteredPackages.Count} of {analysis.Packages.Count})</span>");
@@ -591,6 +678,26 @@ public sealed class ReportGenerator : IReportGenerator
         AppendKpiCard(sb, "CVEs Fixed", analysis.Summary.TotalCvesFixedByUpgrades.ToString(), "accent");
         AppendKpiCard(sb, "Known Exploited (KEV)", kevCount.ToString(), kevCount > 0 ? "critical" : "neutral");
         sb.AppendLine("    </section>");
+
+        // Projects Overview (multi-project scans)
+        if (analysis.Projects is { Count: > 1 })
+        {
+            sb.AppendLine("    <section class=\"callout\" aria-label=\"Projects Overview\">");
+            sb.AppendLine($"      <h2>Projects Overview ({analysis.Projects.Count})</h2>");
+            sb.AppendLine("      <div style=\"overflow-x:auto;\">");
+            sb.AppendLine("        <table style=\"width:100%;border-collapse:collapse;font-size:13px;margin-top:8px;\">");
+            sb.AppendLine("          <thead><tr style=\"text-align:left;border-bottom:1px solid #cbd5e1;\"><th style=\"padding:6px 8px;\">Project</th><th style=\"padding:6px 8px;\">Ecosystem</th><th style=\"padding:6px 8px;\">Manifest</th><th style=\"padding:6px 8px;text-align:right;\">Packages</th><th style=\"padding:6px 8px;text-align:right;\">Upgradeable</th><th style=\"padding:6px 8px;text-align:right;\">Critical/High</th><th style=\"padding:6px 8px;text-align:right;\">CVEs Fixed</th></tr></thead>");
+            sb.AppendLine("          <tbody>");
+            foreach (var proj in analysis.Projects)
+            {
+                var critHigh = GetRiskCount(proj.Summary, RiskLevel.Critical) + GetRiskCount(proj.Summary, RiskLevel.High);
+                sb.AppendLine($"            <tr style=\"border-bottom:1px solid #e2e8f0;\"><td style=\"padding:6px 8px;\"><strong>{H(proj.ProjectName)}</strong></td><td style=\"padding:6px 8px;\">{H(FormatEcosystemLabel(proj.Ecosystem))}</td><td style=\"padding:6px 8px;\"><code>{H(proj.PrimaryManifestFile)}</code></td><td style=\"padding:6px 8px;text-align:right;\">{proj.Summary.TotalPackages}</td><td style=\"padding:6px 8px;text-align:right;\">{proj.Summary.UpgradeablePackages}</td><td style=\"padding:6px 8px;text-align:right;\">{critHigh}</td><td style=\"padding:6px 8px;text-align:right;\">{proj.Summary.TotalCvesFixedByUpgrades}</td></tr>");
+            }
+            sb.AppendLine("          </tbody>");
+            sb.AppendLine("        </table>");
+            sb.AppendLine("      </div>");
+            sb.AppendLine("    </section>");
+        }
 
         // Quick Wins Callout
         if (quickWins.Length > 0)
@@ -633,8 +740,28 @@ public sealed class ReportGenerator : IReportGenerator
         if (filteredPackages.Count == 0)
         {
             sb.AppendLine("    <section class=\"empty-state\">");
-            sb.AppendLine("      <p>No packages match the selected risk level filter.</p>");
+            sb.AppendLine("      <p>No packages match the selected filter.</p>");
             sb.AppendLine("    </section>");
+        }
+        else if (groupByProject && analysis.Projects is { Count: > 1 })
+        {
+            foreach (var proj in analysis.Projects)
+            {
+                var projGroup = SortPackages(filteredPackages.Where(p =>
+                    string.Equals(p.ManifestId, proj.ManifestId, StringComparison.Ordinal))).ToArray();
+                if (projGroup.Length == 0)
+                {
+                    continue;
+                }
+
+                sb.AppendLine("    <section class=\"risk-section\">");
+                sb.AppendLine($"      <h2>{H(proj.ProjectName)} <span class=\"tag\">{H(FormatEcosystemLabel(proj.Ecosystem))}</span> <code style=\"font-size:12px;\">{H(proj.PrimaryManifestFile)}</code> ({projGroup.Length})</h2>");
+                foreach (var pkg in projGroup)
+                {
+                    AppendHtmlPackage(sb, pkg);
+                }
+                sb.AppendLine("    </section>");
+            }
         }
         else
         {
@@ -683,6 +810,10 @@ public sealed class ReportGenerator : IReportGenerator
         sb.AppendLine($"          <span class=\"pkg-name\">{H(pkg.Name)}</span>");
         sb.AppendLine($"          <span class=\"pkg-versions\">{versionHtml}</span>");
         sb.AppendLine("          <span class=\"pkg-tags\">");
+        if (!string.IsNullOrWhiteSpace(pkg.ProjectName))
+        {
+            sb.AppendLine($"            <span class=\"tag\">{H(pkg.ProjectName)}</span>");
+        }
         sb.AppendLine($"            <span class=\"tag\">{H(pkg.SemVerJump.ToString())}</span>");
         sb.AppendLine($"            <span class=\"tag\">{(pkg.IsDirect ? "Direct" : "Transitive")}</span>");
         if (pkg.SecurityAdvisories.Count > 0)

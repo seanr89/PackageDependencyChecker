@@ -158,4 +158,55 @@ describe('ExportMenu', () => {
     expect(screen.getByLabelText('Minimum Risk Level')).not.toBeDisabled();
     expect(createObjectUrlSpy).not.toHaveBeenCalled();
   });
+
+  it('passes projectManifestId and groupByProject when multi-project options are chosen', async () => {
+    const user = userEvent.setup();
+    mockedExportReport.mockResolvedValue({
+      blob: new Blob(['# Report'], { type: 'text/markdown' }),
+      filename: 'dependency-report.md',
+    });
+
+    const projects = [
+      {
+        manifestId: 'm-api',
+        projectName: 'DepAnalyzer.Api',
+        ecosystem: 'nuget' as const,
+        primaryManifestFile: 'backend/DepAnalyzer.Api/DepAnalyzer.Api.csproj',
+        summary: {
+          totalPackages: 5,
+          upgradeablePackages: 2,
+          riskCounts: { Critical: 0, High: 1, Medium: 1, Low: 3 },
+          totalCvesFixedByUpgrades: 1,
+        },
+      },
+      {
+        manifestId: 'm-web',
+        projectName: 'frontend',
+        ecosystem: 'npm' as const,
+        primaryManifestFile: 'frontend/package.json',
+        summary: {
+          totalPackages: 8,
+          upgradeablePackages: 3,
+          riskCounts: { Critical: 1, High: 0, Medium: 2, Low: 5 },
+          totalCvesFixedByUpgrades: 2,
+        },
+      },
+    ];
+
+    render(<ExportMenu analysisId="scan-multi" projects={projects} />);
+
+    await user.click(screen.getByRole('button', { name: /Export/i }));
+    await user.selectOptions(screen.getByLabelText('Project'), 'm-web');
+    await user.click(screen.getByLabelText('Group report by project'));
+    await user.click(screen.getByRole('button', { name: /Markdown/i }));
+
+    await waitFor(() => {
+      expect(mockedExportReport).toHaveBeenCalledWith({
+        analysisId: 'scan-multi',
+        format: 'markdown',
+        projectManifestId: 'm-web',
+        groupByProject: true,
+      });
+    });
+  });
 });

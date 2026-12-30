@@ -349,6 +349,84 @@ public sealed class RepoDiscoveryServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task DiscoverAsync_DetectsSlnAndSlnxWorkspaces_AndSkipsTraversalPaths()
+    {
+        WriteFile("src/Api/Api.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
+        WriteFile("src/Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        WriteFile("MyApp.sln", """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Api", "src\Api\Api.csproj", "{11111111-1111-1111-1111-111111111111}"
+            EndProject
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Escape", "..\..\outside\Evil.csproj", "{22222222-2222-2222-2222-222222222222}"
+            EndProject
+            """);
+        WriteFile("MyApp.slnx", """
+            <Solution>
+              <Folder Name="/src/">
+                <Project Path="src/Api/Api.csproj" />
+                <Project Path="src/Core/Core.csproj" />
+              </Folder>
+            </Solution>
+            """);
+
+        var service = CreateService();
+        var response = await service.DiscoverAsync(_tempRoot);
+
+        Assert.NotNull(response.Workspaces);
+        var sln = Assert.Single(response.Workspaces, w => w.RootFile == "MyApp.sln");
+        Assert.Equal(WorkspaceKind.DotNetSolution, sln.Kind);
+        Assert.Single(sln.ManifestIds);
+
+        var slnx = Assert.Single(response.Workspaces, w => w.RootFile == "MyApp.slnx");
+        Assert.Equal(WorkspaceKind.DotNetSolution, slnx.Kind);
+        Assert.Equal(2, slnx.ManifestIds.Count);
+
+        var batch = await service.LoadManifestsAsync(_tempRoot, [], workspaceId: slnx.Id);
+        Assert.Equal("MyApp", batch.WorkspaceName);
+        Assert.Equal(2, batch.Manifests.Count);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_DetectsNpmYarnAndPnpmWorkspaces_WithNegationPatterns()
+    {
+        WriteFile("npm-mono/package.json", """{"name":"npm-mono","workspaces":["packages/*","!packages/excluded"]}""");
+        WriteFile("npm-mono/packages/ui/package.json", """{"name":"ui"}""");
+        WriteFile("npm-mono/packages/excluded/package.json", """{"name":"excluded"}""");
+
+        WriteFile("yarn-mono/package.json", """{"name":"yarn-mono","workspaces":{"packages":["apps/*"]}}""");
+        WriteFile("yarn-mono/yarn.lock", "# yarn lockfile v1");
+        WriteFile("yarn-mono/apps/web/package.json", """{"name":"web"}""");
+
+        WriteFile("pnpm-mono/pnpm-workspace.yaml", """
+            packages:
+              - 'libs/*'
+              - '!libs/legacy' # comment
+            """);
+        WriteFile("pnpm-mono/libs/core/package.json", """{"name":"core"}""");
+        WriteFile("pnpm-mono/libs/legacy/package.json", """{"name":"legacy"}""");
+
+        var service = CreateService();
+        var response = await service.DiscoverAsync(_tempRoot);
+
+        Assert.NotNull(response.Workspaces);
+
+        var npmWs = Assert.Single(response.Workspaces, w => w.Kind == WorkspaceKind.NpmWorkspace);
+        Assert.Equal("npm-mono/package.json", npmWs.RootFile);
+        Assert.Equal(2, npmWs.ManifestIds.Count); // root + packages/ui (excluded omitted)
+
+        var yarnWs = Assert.Single(response.Workspaces, w => w.Kind == WorkspaceKind.YarnWorkspace);
+        Assert.Equal("yarn-mono/package.json", yarnWs.RootFile);
+        Assert.Equal(2, yarnWs.ManifestIds.Count); // root + apps/web
+
+        var pnpmWs = Assert.Single(response.Workspaces, w => w.Kind == WorkspaceKind.PnpmWorkspace);
+        Assert.Equal("pnpm-mono/pnpm-workspace.yaml", pnpmWs.RootFile);
+        Assert.Single(pnpmWs.ManifestIds); // libs/core only (legacy excluded)
+
+        var allBatch = await service.LoadManifestsAsync(_tempRoot, [], scanAll: true);
+        Assert.Equal(response.Manifests.Count, allBatch.Manifests.Count);
+    }
+
     private static bool TryCreateDirectorySymlink(string linkPath, string targetPath)
     {
         try

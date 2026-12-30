@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Flame,
+  FolderGit2,
   GitBranch,
   ShieldAlert,
   Sparkles,
@@ -11,6 +12,7 @@ import {
 import type {
   AnalysisSummary,
   PackageAnalysisResult,
+  ProjectAnalysisSummary,
   RiskLevel,
 } from '../types/analysis';
 import {
@@ -25,6 +27,9 @@ import {
 export interface SummaryCardsProps {
   summary: AnalysisSummary;
   packages: PackageAnalysisResult[];
+  projects?: ProjectAnalysisSummary[];
+  projectFilter?: string | null;
+  onSelectProject?: (manifestId: string | null) => void;
   riskTierFilter: RiskLevel | null;
   quickWinsOnly: boolean;
   kevOnly?: boolean;
@@ -40,6 +45,9 @@ export interface SummaryCardsProps {
 export function SummaryCards({
   summary,
   packages,
+  projects,
+  projectFilter = null,
+  onSelectProject,
   riskTierFilter,
   quickWinsOnly,
   kevOnly = false,
@@ -55,9 +63,99 @@ export function SummaryCards({
   const kevPackageCount = getKevPackageCount(packages);
   const peakEpss = getPeakEpssScore(packages);
   const peakEpssLabel = formatEpssPercent(peakEpss);
+  const hasMultipleProjects = Boolean(projects && projects.length > 1);
 
   return (
     <section aria-label="Risk summary" className="space-y-4">
+      {hasMultipleProjects && projects && (
+        <div
+          role="group"
+          aria-label="Project rollups"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm"
+        >
+          <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <FolderGit2 className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            Projects
+          </span>
+          <button
+            type="button"
+            onClick={() => onSelectProject?.(null)}
+            aria-pressed={projectFilter === null}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              projectFilter === null
+                ? 'border-slate-900 bg-slate-900 text-white'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span>All Projects</span>
+            <span
+              className={`rounded-full px-1.5 py-0.25 text-[10px] font-bold tabular-nums ${
+                projectFilter === null
+                  ? 'bg-slate-700 text-white'
+                  : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {projects.length}
+            </span>
+          </button>
+
+          {projects.map((project) => {
+            const isSelected = projectFilter === project.manifestId;
+            const critHigh =
+              (project.summary.riskCounts.Critical ?? 0) +
+              (project.summary.riskCounts.High ?? 0);
+            const ecoDot =
+              project.ecosystem === 'npm'
+                ? 'bg-amber-500'
+                : project.ecosystem === 'nuget'
+                  ? 'bg-indigo-500'
+                  : 'bg-sky-500';
+            return (
+              <button
+                key={project.manifestId}
+                type="button"
+                onClick={() =>
+                  onSelectProject?.(isSelected ? null : project.manifestId)
+                }
+                aria-pressed={isSelected}
+                title={`${project.primaryManifestFile} (${project.summary.totalPackages} packages, ${project.summary.upgradeablePackages} upgradeable)`}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  isSelected
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${isSelected ? 'bg-blue-200' : ecoDot}`}
+                  aria-hidden="true"
+                />
+                <span>{project.projectName}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.25 text-[10px] font-semibold tabular-nums ${
+                    isSelected
+                      ? 'bg-blue-500 text-white'
+                      : 'bg-white text-slate-600 ring-1 ring-inset ring-slate-200'
+                  }`}
+                >
+                  {project.summary.totalPackages}
+                </span>
+                {critHigh > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.25 text-[10px] font-bold tabular-nums ${
+                      isSelected
+                        ? 'bg-red-500 text-white'
+                        : 'bg-red-100 text-red-700'
+                    }`}
+                    title={`${critHigh} Critical/High risk packages`}
+                  >
+                    {critHigh} high+
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {RISK_LEVELS.map((level) => {
           const style = RISK_LEVEL_STYLES[level];

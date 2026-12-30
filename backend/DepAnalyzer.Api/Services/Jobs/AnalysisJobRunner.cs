@@ -16,7 +16,10 @@ public sealed record AnalysisJobRequest(
     IReadOnlyList<ManifestFileInput> Files,
     string? RepoPath,
     string? ManifestId,
-    IReadOnlyList<AnalysisWarning>? InitialWarnings = null);
+    IReadOnlyList<AnalysisWarning>? InitialWarnings = null,
+    IReadOnlyList<string>? ManifestIds = null,
+    string? WorkspaceId = null,
+    bool ScanAll = false);
 
 public sealed class AnalysisJobRunner : BackgroundService
 {
@@ -112,48 +115,151 @@ public sealed class AnalysisJobRunner : BackgroundService
         }
 
         // Stage 1: Parsing
-        var filesToParse = request.Files;
-        var expectedEcosystem = request.ExpectedEcosystem;
-        string? primaryManifestFile = null;
+        var parsedContexts = new List<ParsedManifestContext>();
+        string? workspaceName = null;
 
-        EmitProgress(request.AnalysisId, AnalysisStage.Parsing, 10, 0, filesToParse.Count, "Parsing manifest files...");
+        var requestedManifestIds = BuildRequestedManifestIds(request);
+        var useBatchRepoLoad = request.ScanAll ||
+                               !string.IsNullOrWhiteSpace(request.WorkspaceId) ||
+                               requestedManifestIds.Count > 1;
 
-        if (!string.IsNullOrWhiteSpace(request.ManifestId))
+        EmitProgress(request.AnalysisId, AnalysisStage.Parsing, 10, 0, Math.Max(1, request.Files.Count), "Parsing manifest files...");
+
+        if (useBatchRepoLoad)
         {
             if (string.IsNullOrWhiteSpace(request.RepoPath))
             {
-                throw new InvalidOperationException("A repository path is required when manifestId is specified.");
+                throw new InvalidOperationException(
+                    "A repository path is required for multi-manifest or workspace analysis.");
             }
 
             var repoDiscovery = services.GetService<IRepoDiscoveryService>()
                 ?? throw new InvalidOperationException(
-                    "Repository discovery service is not configured for manifestId-based analysis.");
+                    "Repository discovery service is not configured for workspace analysis.");
 
-            var loaded = await repoDiscovery
-                .LoadManifestAsync(request.RepoPath, request.ManifestId, cancellationToken)
+            var batch = await repoDiscovery
+                .LoadManifestsAsync(
+                    request.RepoPath,
+                    requestedManifestIds,
+                    request.WorkspaceId,
+                    request.ScanAll,
+                    cancellationToken)
                 .ConfigureAwait(false);
 
-            filesToParse = loaded.Files;
-            expectedEcosystem = loaded.Manifest.Ecosystem;
-            primaryManifestFile = loaded.Manifest.PrimaryFile;
-            warnings.AddRange(loaded.Warnings);
+            workspaceName = batch.WorkspaceName;
+            warnings.AddRange(batch.Warnings);
+
+            foreach (var loaded in batch.Manifests)
+            {
+                warnings.AddRange(loaded.Warnings);
+                if (loaded.Files.Count == 0)
+                {
+                    warnings.Add(new AnalysisWarning(
+                        WarningCode.InvalidManifestPart,
+                        AnalysisStage.Parsing,
+                        $"Skipped project '{loaded.Manifest.DisplayName}' ({loaded.Manifest.PrimaryFile}): no readable manifest files."));
+                    continue;
+                }
+
+                var parser = SelectParser(parsers, loaded.Files, loaded.Manifest.Ecosystem);
+                var parsed = parser.Parse(loaded.Files);
+                warnings.AddRange(parsed.Warnings);
+
+                parsedContexts.Add(new ParsedManifestContext(
+                    ManifestId: loaded.Manifest.Id,
+                    ProjectName: string.IsNullOrWhiteSpace(loaded.Manifest.DisplayName)
+                        ? parsed.ProjectName
+                        : loaded.Manifest.DisplayName,
+                    PrimaryManifestFile: loaded.Manifest.PrimaryFile,
+                    Parsed: parsed));
+            }
+
+            if (parsedContexts.Count == 0)
+            {
+                throw new InvalidOperationException("No manifest files were available for parsing.");
+            }
         }
-        else if (filesToParse.Count > 0)
+        else
         {
-            primaryManifestFile = filesToParse[0].FileName;
+            var filesToParse = request.Files;
+            var expectedEcosystem = request.ExpectedEcosystem;
+            string? primaryManifestFile = null;
+            string manifestId = request.ManifestId ?? "default";
+
+            if (!string.IsNullOrWhiteSpace(request.ManifestId))
+            {
+                if (string.IsNullOrWhiteSpace(request.RepoPath))
+                {
+                    throw new InvalidOperationException("A repository path is required when manifestId is specified.");
+                }
+
+                var repoDiscovery = services.GetService<IRepoDiscoveryService>()
+                    ?? throw new InvalidOperationException(
+                        "Repository discovery service is not configured for manifestId-based analysis.");
+
+                var loaded = await repoDiscovery
+                    .LoadManifestAsync(request.RepoPath, request.ManifestId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                filesToParse = loaded.Files;
+                expectedEcosystem = loaded.Manifest.Ecosystem;
+                primaryManifestFile = loaded.Manifest.PrimaryFile;
+                manifestId = loaded.Manifest.Id;
+                warnings.AddRange(loaded.Warnings);
+            }
+            else if (filesToParse.Count > 0)
+            {
+                primaryManifestFile = filesToParse[0].FileName;
+            }
+
+            if (filesToParse.Count == 0)
+            {
+                throw new InvalidOperationException("No manifest files were available for parsing.");
+            }
+
+            var parser = SelectParser(parsers, filesToParse, expectedEcosystem);
+            var parsedManifest = parser.Parse(filesToParse);
+            warnings.AddRange(parsedManifest.Warnings);
+
+            parsedContexts.Add(new ParsedManifestContext(
+                ManifestId: manifestId,
+                ProjectName: parsedManifest.ProjectName,
+                PrimaryManifestFile: primaryManifestFile ?? string.Empty,
+                Parsed: parsedManifest));
         }
 
-        if (filesToParse.Count == 0)
+        var isMultiProject = parsedContexts.Count > 1;
+        var scopedDependencies = new List<ScopedDependency>();
+        foreach (var ctx in parsedContexts)
         {
-            throw new InvalidOperationException("No manifest files were available for parsing.");
+            foreach (var dep in ctx.Parsed.Dependencies)
+            {
+                var resultId = isMultiProject ? $"{ctx.ManifestId}::{dep.Id}" : dep.Id;
+                var packageVersionKey = BuildPackageVersionKey(dep.Ecosystem, dep.Name, dep.CurrentVersion);
+                var registryKey = BuildRegistryKey(packageVersionKey, ctx.Parsed.TargetRuntime);
+                var advisoryKey = BuildAdvisoryKey(packageVersionKey, dep.OsvEcosystemOverride);
+                var healthKey = BuildPackageKey(dep.Ecosystem, dep.Name);
+
+                scopedDependencies.Add(new ScopedDependency(
+                    ResultId: resultId,
+                    PackageVersionKey: packageVersionKey,
+                    RegistryKey: registryKey,
+                    AdvisoryKey: advisoryKey,
+                    HealthKey: healthKey,
+                    Context: ctx,
+                    Dependency: dep));
+            }
         }
 
-        var parser = SelectParser(parsers, filesToParse, expectedEcosystem);
-        var parsedManifest = parser.Parse(filesToParse);
-        warnings.AddRange(parsedManifest.Warnings);
-
-        var dependencies = parsedManifest.Dependencies;
-        var totalDeps = dependencies.Count;
+        var totalDeps = scopedDependencies.Count;
+        var responseProjectName = ResolveResponseProjectName(parsedContexts, workspaceName, request.RepoPath);
+        var primaryEcosystem = parsedContexts[0].Parsed.Ecosystem;
+        var responsePrimaryManifestFile = isMultiProject
+            ? null
+            : (string.IsNullOrWhiteSpace(parsedContexts[0].PrimaryManifestFile)
+                ? null
+                : parsedContexts[0].PrimaryManifestFile);
+        var responseTargetRuntime = ResolveResponseTargetRuntime(parsedContexts);
 
         EmitProgress(
             request.AnalysisId,
@@ -161,52 +267,86 @@ public sealed class AnalysisJobRunner : BackgroundService
             15,
             totalDeps,
             totalDeps,
-            $"Parsed {totalDeps} package(s) from {parsedManifest.ProjectName}.");
+            isMultiProject
+                ? $"Parsed {totalDeps} package(s) across {parsedContexts.Count} project(s)."
+                : $"Parsed {totalDeps} package(s) from {responseProjectName}.");
 
-        // Stage 2: Registries
+        // Stage 2: Registries (deduplicated per ecosystem + package + version + targetRuntime)
+        var uniqueRegistryEntries = new Dictionary<string, ScopedDependency>(StringComparer.Ordinal);
+        foreach (var entry in scopedDependencies)
+        {
+            if (entry.Dependency.Ecosystem == Ecosystem.Docker && !entry.Dependency.IsDirect)
+            {
+                continue;
+            }
+
+            uniqueRegistryEntries.TryAdd(entry.RegistryKey, entry);
+        }
+
+        var ecosystemsInScan = parsedContexts
+            .Select(c => c.Parsed.Ecosystem)
+            .Distinct()
+            .ToList();
+
         EmitProgress(
             request.AnalysisId,
             AnalysisStage.Registries,
             20,
             0,
-            totalDeps,
-            $"Looking up {totalDeps} package(s) in {parsedManifest.Ecosystem} registry...");
+            uniqueRegistryEntries.Count,
+            isMultiProject
+                ? $"Looking up {uniqueRegistryEntries.Count} unique package(s) across {ecosystemsInScan.Count} ecosystem(s)..."
+                : $"Looking up {totalDeps} package(s) in {primaryEcosystem} registry...");
 
-        var registryClient = registryClients.FirstOrDefault(c => c.Ecosystem == parsedManifest.Ecosystem)
-            ?? throw new InvalidOperationException(
-                $"No registry client is registered for ecosystem '{parsedManifest.Ecosystem}'.");
-
-        var registryQueries = dependencies
-            .Where(dep => dep.Ecosystem != Ecosystem.Docker || dep.IsDirect)
-            .Select(dep => new RegistryLookupQuery(
-                PackageKey: dep.Id,
-                Name: dep.Name,
-                Ecosystem: dep.Ecosystem,
-                CurrentVersion: dep.CurrentVersion,
-                TargetRuntime: parsedManifest.TargetRuntime))
-            .ToList();
-
-        var registryBatch = await registryClient
-            .LookupAsync(registryQueries, cancellationToken)
-            .ConfigureAwait(false);
-        warnings.AddRange(registryBatch.Warnings);
-
-        var registryByKey = new Dictionary<string, RegistryLookupResult>(StringComparer.Ordinal);
-        foreach (var dep in dependencies)
+        var registryByLookupKey = new Dictionary<string, RegistryLookupResult>(StringComparer.Ordinal);
+        foreach (var ecosystem in ecosystemsInScan)
         {
-            if (registryBatch.Results.TryGetValue(dep.Id, out var lookup))
+            var registryClient = registryClients.FirstOrDefault(c => c.Ecosystem == ecosystem)
+                ?? throw new InvalidOperationException(
+                    $"No registry client is registered for ecosystem '{ecosystem}'.");
+
+            var ecoQueries = uniqueRegistryEntries.Values
+                .Where(e => e.Dependency.Ecosystem == ecosystem)
+                .Select(e => new RegistryLookupQuery(
+                    PackageKey: e.RegistryKey,
+                    Name: e.Dependency.Name,
+                    Ecosystem: e.Dependency.Ecosystem,
+                    CurrentVersion: e.Dependency.CurrentVersion,
+                    TargetRuntime: e.Context.Parsed.TargetRuntime))
+                .ToList();
+
+            if (ecoQueries.Count == 0)
             {
-                registryByKey[dep.Id] = lookup;
+                continue;
+            }
+
+            var registryBatch = await registryClient
+                .LookupAsync(ecoQueries, cancellationToken)
+                .ConfigureAwait(false);
+            warnings.AddRange(registryBatch.Warnings);
+
+            foreach (var (key, lookup) in registryBatch.Results)
+            {
+                registryByLookupKey[key] = lookup;
+            }
+        }
+
+        var registryByResultId = new Dictionary<string, RegistryLookupResult>(scopedDependencies.Count, StringComparer.Ordinal);
+        foreach (var entry in scopedDependencies)
+        {
+            if (registryByLookupKey.TryGetValue(entry.RegistryKey, out var lookup))
+            {
+                registryByResultId[entry.ResultId] = lookup;
             }
             else
             {
-                registryByKey[dep.Id] = new RegistryLookupResult(
-                    PackageKey: dep.Id,
-                    Name: dep.Name,
-                    Ecosystem: dep.Ecosystem,
-                    CurrentVersion: dep.CurrentVersion,
-                    LatestVersion: dep.CurrentVersion,
-                    LatestCompatibleVersion: dep.CurrentVersion,
+                registryByResultId[entry.ResultId] = new RegistryLookupResult(
+                    PackageKey: entry.ResultId,
+                    Name: entry.Dependency.Name,
+                    Ecosystem: entry.Dependency.Ecosystem,
+                    CurrentVersion: entry.Dependency.CurrentVersion,
+                    LatestVersion: entry.Dependency.CurrentVersion,
+                    LatestCompatibleVersion: entry.Dependency.CurrentVersion,
                     IsRuntimeCompatible: true,
                     LookupFailed: true);
             }
@@ -218,28 +358,34 @@ public sealed class AnalysisJobRunner : BackgroundService
             35,
             totalDeps,
             totalDeps,
-            $"Completed registry lookups for {totalDeps} package(s).");
+            $"Completed registry lookups for {uniqueRegistryEntries.Count} unique package(s).");
 
-        // Stage 3: Advisories
+        // Stage 3: Advisories + KEV/EPSS enrichment (deduplicated by package + version)
+        var uniqueAdvisoryEntries = new Dictionary<string, ScopedDependency>(StringComparer.Ordinal);
+        foreach (var entry in scopedDependencies)
+        {
+            uniqueAdvisoryEntries.TryAdd(entry.AdvisoryKey, entry);
+        }
+
         EmitProgress(
             request.AnalysisId,
             AnalysisStage.Advisories,
             40,
             0,
-            totalDeps,
-            $"Checking security advisories for {totalDeps} package(s)...");
+            uniqueAdvisoryEntries.Count,
+            $"Checking security advisories for {uniqueAdvisoryEntries.Count} unique package(s)...");
 
-        var advisoryQueries = dependencies
-            .Select(dep =>
+        var advisoryQueries = uniqueAdvisoryEntries.Values
+            .Select(entry =>
             {
-                var reg = registryByKey[dep.Id];
+                var reg = registryByResultId[entry.ResultId];
                 return new AdvisoryPackageQuery(
-                    PackageKey: dep.Id,
-                    Name: dep.Name,
-                    Ecosystem: dep.Ecosystem,
-                    CurrentVersion: dep.CurrentVersion,
+                    PackageKey: entry.AdvisoryKey,
+                    Name: entry.Dependency.Name,
+                    Ecosystem: entry.Dependency.Ecosystem,
+                    CurrentVersion: entry.Dependency.CurrentVersion,
                     LatestVersion: reg.LatestVersion,
-                    OsvEcosystemOverride: dep.OsvEcosystemOverride);
+                    OsvEcosystemOverride: entry.Dependency.OsvEcosystemOverride);
             })
             .ToList();
 
@@ -248,30 +394,40 @@ public sealed class AnalysisJobRunner : BackgroundService
             .ConfigureAwait(false);
         warnings.AddRange(advisoryResult.Warnings);
 
-        var advisoriesByPackage = new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(
-            dependencies.Count,
+        var dedupAdvisoriesByKey = new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(
+            uniqueAdvisoryEntries.Count,
             StringComparer.Ordinal);
-        foreach (var dep in dependencies)
+        foreach (var (advisoryKey, entry) in uniqueAdvisoryEntries)
         {
-            var queriedAdvisories = advisoryResult.AdvisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
+            var queriedAdvisories = advisoryResult.AdvisoriesByPackage.TryGetValue(advisoryKey, out var foundAdvisories)
                 ? foundAdvisories
                 : [];
-            advisoriesByPackage[dep.Id] = dep.InitialAdvisories is { Count: > 0 }
-                ? [.. dep.InitialAdvisories, .. queriedAdvisories]
+            dedupAdvisoriesByKey[advisoryKey] = entry.Dependency.InitialAdvisories is { Count: > 0 }
+                ? [.. entry.Dependency.InitialAdvisories, .. queriedAdvisories]
                 : queriedAdvisories;
         }
 
         if (advisoryEnrichmentClient is not null)
         {
             var enrichmentResult = await advisoryEnrichmentClient
-                .EnrichAsync(advisoriesByPackage, advisoryResult.CveIdsByAdvisoryId, cancellationToken)
+                .EnrichAsync(dedupAdvisoriesByKey, advisoryResult.CveIdsByAdvisoryId, cancellationToken)
                 .ConfigureAwait(false);
             warnings.AddRange(enrichmentResult.Warnings);
 
-            foreach (var (pkgKey, enrichedList) in enrichmentResult.AdvisoriesByPackage)
+            foreach (var (advisoryKey, enrichedList) in enrichmentResult.AdvisoriesByPackage)
             {
-                advisoriesByPackage[pkgKey] = enrichedList;
+                dedupAdvisoriesByKey[advisoryKey] = enrichedList;
             }
+        }
+
+        var advisoriesByResultId = new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(
+            scopedDependencies.Count,
+            StringComparer.Ordinal);
+        foreach (var entry in scopedDependencies)
+        {
+            advisoriesByResultId[entry.ResultId] = dedupAdvisoriesByKey.TryGetValue(entry.AdvisoryKey, out var found)
+                ? found
+                : [];
         }
 
         EmitProgress(
@@ -282,7 +438,7 @@ public sealed class AnalysisJobRunner : BackgroundService
             totalDeps,
             $"Completed advisory checks ({advisoryResult.TotalCvesFixedByUpgrades} CVE(s) fixed by upgrades).");
 
-        // Stage 4: Changelogs
+        // Stage 4: Changelogs & Health (deduplicated)
         EmitProgress(
             request.AnalysisId,
             AnalysisStage.Changelogs,
@@ -291,52 +447,76 @@ public sealed class AnalysisJobRunner : BackgroundService
             totalDeps,
             "Analyzing release notes and breaking changes...");
 
-        var jumpByKey = new Dictionary<string, SemVerJump>(StringComparer.Ordinal);
-        var changelogQueries = new List<ChangelogQuery>(totalDeps);
-        foreach (var dep in dependencies)
-        {
-            var reg = registryByKey[dep.Id];
-            var jump = scoringEngine.ComputeSemVerJump(dep.CurrentVersion, reg.LatestVersion);
-            jumpByKey[dep.Id] = jump;
+        var jumpByResultId = new Dictionary<string, SemVerJump>(scopedDependencies.Count, StringComparer.Ordinal);
+        var changelogKeyByResultId = new Dictionary<string, string>(scopedDependencies.Count, StringComparer.Ordinal);
+        var dedupChangelogBuilders = new Dictionary<string, ChangelogQuery>(StringComparer.Ordinal);
 
-            changelogQueries.Add(new ChangelogQuery(
-                PackageKey: dep.Id,
-                Name: dep.Name,
-                Ecosystem: dep.Ecosystem,
-                CurrentVersion: dep.CurrentVersion,
-                LatestVersion: reg.LatestVersion,
-                SemVerJump: jump,
-                IsDirect: dep.IsDirect,
-                RepositoryUrl: reg.RepositoryUrl));
+        foreach (var entry in scopedDependencies)
+        {
+            var reg = registryByResultId[entry.ResultId];
+            var jump = scoringEngine.ComputeSemVerJump(entry.Dependency.CurrentVersion, reg.LatestVersion);
+            jumpByResultId[entry.ResultId] = jump;
+
+            var changelogKey = $"{entry.PackageVersionKey}->{reg.LatestVersion}";
+            changelogKeyByResultId[entry.ResultId] = changelogKey;
+
+            if (dedupChangelogBuilders.TryGetValue(changelogKey, out var existing))
+            {
+                if (!existing.IsDirect && entry.Dependency.IsDirect)
+                {
+                    dedupChangelogBuilders[changelogKey] = existing with { IsDirect = true };
+                }
+            }
+            else
+            {
+                dedupChangelogBuilders[changelogKey] = new ChangelogQuery(
+                    PackageKey: changelogKey,
+                    Name: entry.Dependency.Name,
+                    Ecosystem: entry.Dependency.Ecosystem,
+                    CurrentVersion: entry.Dependency.CurrentVersion,
+                    LatestVersion: reg.LatestVersion,
+                    SemVerJump: jump,
+                    IsDirect: entry.Dependency.IsDirect,
+                    RepositoryUrl: reg.RepositoryUrl);
+            }
         }
 
         var changelogResult = await changelogAnalyzer
-            .AnalyzeAsync(changelogQueries, cancellationToken)
+            .AnalyzeAsync(dedupChangelogBuilders.Values.ToList(), cancellationToken)
             .ConfigureAwait(false);
         warnings.AddRange(changelogResult.Warnings);
 
         var healthByKey = new Dictionary<string, PackageHealth>(StringComparer.Ordinal);
         if (healthAnalyzer is not null)
         {
-            var healthQueries = dependencies
-                .Select(dep =>
+            var dedupHealthQueries = new Dictionary<string, PackageHealthQuery>(StringComparer.Ordinal);
+            foreach (var entry in scopedDependencies)
+            {
+                var reg = registryByResultId[entry.ResultId];
+                if (dedupHealthQueries.TryGetValue(entry.HealthKey, out var existing))
                 {
-                    var reg = registryByKey[dep.Id];
-                    return new PackageHealthQuery(
-                        PackageKey: dep.Id,
-                        Name: dep.Name,
-                        Ecosystem: dep.Ecosystem,
-                        IsDirect: dep.IsDirect,
+                    if (!existing.IsDirect && entry.Dependency.IsDirect)
+                    {
+                        dedupHealthQueries[entry.HealthKey] = existing with { IsDirect = true };
+                    }
+                }
+                else
+                {
+                    dedupHealthQueries[entry.HealthKey] = new PackageHealthQuery(
+                        PackageKey: entry.HealthKey,
+                        Name: entry.Dependency.Name,
+                        Ecosystem: entry.Dependency.Ecosystem,
+                        IsDirect: entry.Dependency.IsDirect,
                         IsDeprecated: reg.IsDeprecated,
                         DeprecationMessage: reg.DeprecationMessage,
                         AlternatePackage: reg.AlternatePackage,
                         PublishedAtUtc: reg.PublishedAtUtc,
                         RepositoryUrl: reg.RepositoryUrl);
-                })
-                .ToList();
+                }
+            }
 
             var healthResult = await healthAnalyzer
-                .AnalyzeAsync(healthQueries, cancellationToken)
+                .AnalyzeAsync(dedupHealthQueries.Values.ToList(), cancellationToken)
                 .ConfigureAwait(false);
             warnings.AddRange(healthResult.Warnings);
 
@@ -354,39 +534,42 @@ public sealed class AnalysisJobRunner : BackgroundService
             totalDeps,
             "Completed changelog analysis.");
 
-        // Stage 5: Optional local repository usage scanning
-        var usageByKey = new Dictionary<string, IReadOnlyList<UsageLocation>>(StringComparer.Ordinal);
+        // Stage 5: Optional local repository usage scanning (deduplicated)
+        var usageByResultId = new Dictionary<string, IReadOnlyList<UsageLocation>>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(request.RepoPath))
         {
-            var usageTargets = dependencies
-                .Where(dep =>
+            var dedupUsageTargets = new Dictionary<string, UsageScanTarget>(StringComparer.Ordinal);
+            foreach (var entry in scopedDependencies)
+            {
+                if (!entry.Dependency.IsDirect)
                 {
-                    if (!dep.IsDirect)
-                    {
-                        return false;
-                    }
+                    continue;
+                }
 
-                    var jump = jumpByKey[dep.Id];
-                    var hasBreaking = changelogResult.ResultsByPackage.TryGetValue(dep.Id, out var cl) &&
-                                      cl.BreakingChanges.Count > 0;
-                    return jump == SemVerJump.Major || hasBreaking;
-                })
-                .Select(dep =>
+                var jump = jumpByResultId[entry.ResultId];
+                var clKey = changelogKeyByResultId[entry.ResultId];
+                var breakingChanges = changelogResult.ResultsByPackage.TryGetValue(clKey, out var cl)
+                    ? cl.BreakingChanges
+                    : [];
+
+                if (jump != SemVerJump.Major && breakingChanges.Count == 0)
                 {
-                    var breakingChanges = changelogResult.ResultsByPackage.TryGetValue(dep.Id, out var cl)
-                        ? cl.BreakingChanges
-                        : [];
+                    continue;
+                }
 
-                    return new UsageScanTarget(
-                        PackageKey: dep.Id,
-                        Name: dep.Name,
-                        Ecosystem: dep.Ecosystem,
-                        IsDirect: dep.IsDirect,
-                        SemVerJump: jumpByKey[dep.Id],
+                if (!dedupUsageTargets.ContainsKey(entry.HealthKey))
+                {
+                    dedupUsageTargets[entry.HealthKey] = new UsageScanTarget(
+                        PackageKey: entry.HealthKey,
+                        Name: entry.Dependency.Name,
+                        Ecosystem: entry.Dependency.Ecosystem,
+                        IsDirect: true,
+                        SemVerJump: jump,
                         BreakingChanges: breakingChanges);
-                })
-                .ToList();
+                }
+            }
 
+            var usageTargets = dedupUsageTargets.Values.ToList();
             var usageScanner = services.GetService<IUsageScanner>();
             if (usageScanner is null)
             {
@@ -421,16 +604,26 @@ public sealed class AnalysisJobRunner : BackgroundService
                     76,
                     0,
                     usageTargets.Count,
-                    $"Scanning local repository usage for {usageTargets.Count} package(s)...");
+                    $"Scanning local repository usage for {usageTargets.Count} unique package(s)...");
 
                 var usageResult = await usageScanner
                     .ScanAsync(request.RepoPath, usageTargets, cancellationToken)
                     .ConfigureAwait(false);
                 warnings.AddRange(usageResult.Warnings);
 
-                foreach (var (pkgKey, locations) in usageResult.LocationsByPackage)
+                foreach (var entry in scopedDependencies)
                 {
-                    usageByKey[pkgKey] = locations;
+                    if (!entry.Dependency.IsDirect ||
+                        !usageResult.LocationsByPackage.TryGetValue(entry.HealthKey, out var allLocations) ||
+                        allLocations.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    usageByResultId[entry.ResultId] = ScopeUsageLocationsForProject(
+                        allLocations,
+                        entry.Context.PrimaryManifestFile,
+                        isMultiProject);
                 }
 
                 EmitProgress(
@@ -439,7 +632,7 @@ public sealed class AnalysisJobRunner : BackgroundService
                     82,
                     usageTargets.Count,
                     usageTargets.Count,
-                    $"Completed local repository usage scan for {usageTargets.Count} package(s).");
+                    $"Completed local repository usage scan for {usageTargets.Count} unique package(s).");
             }
         }
 
@@ -453,21 +646,24 @@ public sealed class AnalysisJobRunner : BackgroundService
             $"Scoring upgrade risk for {totalDeps} package(s)...");
 
         var packageResults = new List<PackageAnalysisResult>(totalDeps);
-        foreach (var dep in dependencies)
+        foreach (var entry in scopedDependencies)
         {
-            var reg = registryByKey[dep.Id];
-            var advisories = advisoriesByPackage.TryGetValue(dep.Id, out var foundAdvisories)
+            var dep = entry.Dependency;
+            var reg = registryByResultId[entry.ResultId];
+            var advisories = advisoriesByResultId.TryGetValue(entry.ResultId, out var foundAdvisories)
                 ? foundAdvisories
                 : [];
-            var changelog = changelogResult.ResultsByPackage.TryGetValue(dep.Id, out var foundChangelog)
+            var clKey = changelogKeyByResultId[entry.ResultId];
+            var changelog = changelogResult.ResultsByPackage.TryGetValue(clKey, out var foundChangelog)
                 ? foundChangelog
                 : null;
             var breakingChanges = changelog?.BreakingChanges ?? [];
-            var usageLocations = usageByKey.TryGetValue(dep.Id, out var foundUsage)
+            var usageLocations = usageByResultId.TryGetValue(entry.ResultId, out var foundUsage)
                 ? foundUsage
                 : [];
 
-            var isRuntimeIncompatible = !string.IsNullOrWhiteSpace(parsedManifest.TargetRuntime) && !reg.LookupFailed
+            var targetRuntime = entry.Context.Parsed.TargetRuntime;
+            var isRuntimeIncompatible = !string.IsNullOrWhiteSpace(targetRuntime) && !reg.LookupFailed
                 ? !reg.IsRuntimeCompatible
                 : (bool?)null;
 
@@ -480,14 +676,14 @@ public sealed class AnalysisJobRunner : BackgroundService
                 LatestCompatibleVersion: latestCompatible,
                 IsDirect: dep.IsDirect,
                 Scope: dep.Scope,
-                TargetRuntime: parsedManifest.TargetRuntime,
+                TargetRuntime: targetRuntime,
                 SecurityAdvisories: advisories,
                 BreakingChanges: breakingChanges,
                 UsageLocations: usageLocations,
                 IsRuntimeIncompatible: isRuntimeIncompatible));
 
             packageResults.Add(new PackageAnalysisResult(
-                Id: dep.Id,
+                Id: entry.ResultId,
                 Name: dep.Name,
                 Ecosystem: dep.Ecosystem,
                 CurrentVersion: dep.CurrentVersion,
@@ -505,7 +701,10 @@ public sealed class AnalysisJobRunner : BackgroundService
                 UsageLocations: usageLocations,
                 RepositoryUrl: reg.RepositoryUrl,
                 ReleaseNotesUrl: changelog?.ReleaseNotesUrl ?? reg.ReleaseNotesUrl,
-                Health: healthByKey.GetValueOrDefault(dep.Id)));
+                Health: healthByKey.GetValueOrDefault(entry.HealthKey),
+                ProjectName: isMultiProject ? entry.Context.ProjectName : null,
+                ManifestId: isMultiProject ? entry.Context.ManifestId : null,
+                ManifestFile: isMultiProject ? entry.Context.PrimaryManifestFile : null));
         }
 
         var sortedPackages = packageResults
@@ -513,43 +712,44 @@ public sealed class AnalysisJobRunner : BackgroundService
             .ThenByDescending(p => p.IsDirect)
             .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(p => p.CurrentVersion, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p.ProjectName ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var riskCounts = new Dictionary<RiskLevel, int>
-        {
-            [RiskLevel.Critical] = 0,
-            [RiskLevel.High] = 0,
-            [RiskLevel.Medium] = 0,
-            [RiskLevel.Low] = 0
-        };
+        var summary = BuildSummary(sortedPackages, advisoryResult.TotalCvesFixedByUpgrades);
 
-        var upgradeableCount = 0;
-        foreach (var pkg in sortedPackages)
+        IReadOnlyList<ProjectAnalysisSummary>? projectSummaries = null;
+        if (isMultiProject)
         {
-            riskCounts[pkg.RiskLevel]++;
-            if (pkg.SemVerJump != SemVerJump.None)
-            {
-                upgradeableCount++;
-            }
+            projectSummaries = parsedContexts
+                .Select(ctx =>
+                {
+                    var projectPackages = sortedPackages
+                        .Where(p => string.Equals(p.ManifestId, ctx.ManifestId, StringComparison.Ordinal))
+                        .ToList();
+                    var projectCvesFixed = CountCvesFixedByUpgrades(projectPackages);
+                    return new ProjectAnalysisSummary(
+                        ManifestId: ctx.ManifestId,
+                        ProjectName: ctx.ProjectName,
+                        Ecosystem: ctx.Parsed.Ecosystem,
+                        PrimaryManifestFile: ctx.PrimaryManifestFile,
+                        TargetRuntime: ctx.Parsed.TargetRuntime,
+                        Summary: BuildSummary(projectPackages, projectCvesFixed));
+                })
+                .ToList();
         }
-
-        var summary = new AnalysisSummary(
-            TotalPackages: sortedPackages.Count,
-            UpgradeablePackages: upgradeableCount,
-            RiskCounts: riskCounts,
-            TotalCvesFixedByUpgrades: advisoryResult.TotalCvesFixedByUpgrades);
 
         var response = new AnalysisResponse(
             AnalysisId: request.AnalysisId,
             GeneratedAtUtc: DateTimeOffset.UtcNow,
-            Ecosystem: parsedManifest.Ecosystem,
-            ProjectName: parsedManifest.ProjectName,
-            TargetRuntime: parsedManifest.TargetRuntime,
+            Ecosystem: primaryEcosystem,
+            ProjectName: responseProjectName,
+            TargetRuntime: responseTargetRuntime,
             Summary: summary,
             Packages: sortedPackages,
             Warnings: warnings,
             RepoPath: request.RepoPath,
-            PrimaryManifestFile: primaryManifestFile);
+            PrimaryManifestFile: responsePrimaryManifestFile,
+            Projects: projectSummaries);
 
         EmitProgress(
             request.AnalysisId,
@@ -600,4 +800,177 @@ public sealed class AnalysisJobRunner : BackgroundService
         return fallback ?? throw new InvalidOperationException(
             "No manifest parser can handle the provided manifest files.");
     }
+
+    private static List<string> BuildRequestedManifestIds(AnalysisJobRequest request)
+    {
+        var ids = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        if (!string.IsNullOrWhiteSpace(request.ManifestId) && seen.Add(request.ManifestId.Trim()))
+        {
+            ids.Add(request.ManifestId.Trim());
+        }
+
+        if (request.ManifestIds is { Count: > 0 })
+        {
+            foreach (var raw in request.ManifestIds)
+            {
+                var trimmed = raw?.Trim();
+                if (!string.IsNullOrWhiteSpace(trimmed) && seen.Add(trimmed))
+                {
+                    ids.Add(trimmed);
+                }
+            }
+        }
+
+        return ids;
+    }
+
+    private static string BuildPackageKey(Ecosystem ecosystem, string name) =>
+        $"{ecosystem.ToString().ToLowerInvariant()}:{name.Trim().ToLowerInvariant()}";
+
+    private static string BuildPackageVersionKey(Ecosystem ecosystem, string name, string version) =>
+        $"{BuildPackageKey(ecosystem, name)}@{version.Trim()}";
+
+    private static string BuildRegistryKey(string packageVersionKey, string? targetRuntime) =>
+        string.IsNullOrWhiteSpace(targetRuntime)
+            ? packageVersionKey
+            : $"{packageVersionKey}|rt:{targetRuntime.Trim().ToLowerInvariant()}";
+
+    private static string BuildAdvisoryKey(string packageVersionKey, string? osvEcosystemOverride) =>
+        string.IsNullOrWhiteSpace(osvEcosystemOverride)
+            ? packageVersionKey
+            : $"{packageVersionKey}|osv:{osvEcosystemOverride.Trim().ToLowerInvariant()}";
+
+    private static string ResolveResponseProjectName(
+        IReadOnlyList<ParsedManifestContext> contexts,
+        string? workspaceName,
+        string? repoPath)
+    {
+        if (contexts.Count == 1)
+        {
+            return contexts[0].Parsed.ProjectName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(workspaceName))
+        {
+            return workspaceName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(repoPath))
+        {
+            var folderName = Path.GetFileName(Path.TrimEndingDirectorySeparator(repoPath));
+            if (!string.IsNullOrWhiteSpace(folderName))
+            {
+                return $"{folderName} ({contexts.Count} projects)";
+            }
+        }
+
+        return $"Workspace ({contexts.Count} projects)";
+    }
+
+    private static string? ResolveResponseTargetRuntime(IReadOnlyList<ParsedManifestContext> contexts)
+    {
+        if (contexts.Count == 1)
+        {
+            return contexts[0].Parsed.TargetRuntime;
+        }
+
+        var distinctRuntimes = contexts
+            .Select(c => c.Parsed.TargetRuntime)
+            .Where(static r => !string.IsNullOrWhiteSpace(r))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return distinctRuntimes.Count == 1 ? distinctRuntimes[0] : null;
+    }
+
+    private static IReadOnlyList<UsageLocation> ScopeUsageLocationsForProject(
+        IReadOnlyList<UsageLocation> allLocations,
+        string primaryManifestFile,
+        bool isMultiProject)
+    {
+        if (!isMultiProject || string.IsNullOrWhiteSpace(primaryManifestFile))
+        {
+            return allLocations;
+        }
+
+        var normalized = primaryManifestFile.Replace('\\', '/');
+        var lastSlash = normalized.LastIndexOf('/');
+        if (lastSlash <= 0)
+        {
+            return allLocations;
+        }
+
+        var projectDirPrefix = normalized[..(lastSlash + 1)];
+        return allLocations
+            .Where(loc => loc.FilePath.Replace('\\', '/').StartsWith(projectDirPrefix, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    private static AnalysisSummary BuildSummary(
+        IReadOnlyList<PackageAnalysisResult> packages,
+        int totalCvesFixedByUpgrades)
+    {
+        var riskCounts = new Dictionary<RiskLevel, int>
+        {
+            [RiskLevel.Critical] = 0,
+            [RiskLevel.High] = 0,
+            [RiskLevel.Medium] = 0,
+            [RiskLevel.Low] = 0
+        };
+
+        var upgradeableCount = 0;
+        foreach (var pkg in packages)
+        {
+            riskCounts[pkg.RiskLevel]++;
+            if (pkg.SemVerJump != SemVerJump.None)
+            {
+                upgradeableCount++;
+            }
+        }
+
+        return new AnalysisSummary(
+            TotalPackages: packages.Count,
+            UpgradeablePackages: upgradeableCount,
+            RiskCounts: riskCounts,
+            TotalCvesFixedByUpgrades: totalCvesFixedByUpgrades);
+    }
+
+    private static int CountCvesFixedByUpgrades(IReadOnlyList<PackageAnalysisResult> packages)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pkg in packages)
+        {
+            if (pkg.SemVerJump == SemVerJump.None)
+            {
+                continue;
+            }
+
+            foreach (var advisory in pkg.SecurityAdvisories)
+            {
+                if (!string.IsNullOrWhiteSpace(advisory.FixedInVersion))
+                {
+                    ids.Add(advisory.Id);
+                }
+            }
+        }
+
+        return ids.Count;
+    }
+
+    private sealed record ParsedManifestContext(
+        string ManifestId,
+        string ProjectName,
+        string PrimaryManifestFile,
+        ParsedManifest Parsed);
+
+    private sealed record ScopedDependency(
+        string ResultId,
+        string PackageVersionKey,
+        string RegistryKey,
+        string AdvisoryKey,
+        string HealthKey,
+        ParsedManifestContext Context,
+        ParsedDependency Dependency);
 }

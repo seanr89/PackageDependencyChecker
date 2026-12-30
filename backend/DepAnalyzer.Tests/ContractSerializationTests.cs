@@ -89,6 +89,14 @@ public sealed class ContractSerializationTests
             (ReportFormat.Html, "html"),
             (ReportFormat.Json, "json")
         });
+
+        AssertEnumValues(new (WorkspaceKind Value, string Literal)[]
+        {
+            (WorkspaceKind.DotNetSolution, "dotnet-solution"),
+            (WorkspaceKind.NpmWorkspace, "npm-workspace"),
+            (WorkspaceKind.PnpmWorkspace, "pnpm-workspace"),
+            (WorkspaceKind.YarnWorkspace, "yarn-workspace")
+        });
     }
 
     [Fact]
@@ -276,10 +284,17 @@ public sealed class ContractSerializationTests
             PrimaryFile: "frontend/package-lock.json",
             SupportingFiles: ["frontend/package.json"],
             HasLockfile: true);
+        var workspace = new DiscoveredWorkspace(
+            Id: "ws-1",
+            Kind: WorkspaceKind.NpmWorkspace,
+            DisplayName: "monorepo",
+            RootFile: "package.json",
+            ManifestIds: ["m-1"]);
         var discovery = new RepoDiscoveryResponse(
             RepoPath: "/repo",
             Manifests: [manifest],
-            Warnings: ["Skipped symlink"]);
+            Warnings: ["Skipped symlink"],
+            Workspaces: [workspace]);
         var discoveryJson = JsonSerializer.Serialize(discovery, JsonOptions);
         using (var doc = JsonDocument.Parse(discoveryJson))
         {
@@ -287,6 +302,11 @@ public sealed class ContractSerializationTests
             var m = doc.RootElement.GetProperty("manifests")[0];
             Assert.Equal("npm", m.GetProperty("ecosystem").GetString());
             Assert.True(m.GetProperty("hasLockfile").GetBoolean());
+            var ws = doc.RootElement.GetProperty("workspaces")[0];
+            Assert.Equal("ws-1", ws.GetProperty("id").GetString());
+            Assert.Equal("npm-workspace", ws.GetProperty("kind").GetString());
+            Assert.Equal("package.json", ws.GetProperty("rootFile").GetString());
+            Assert.Equal("m-1", ws.GetProperty("manifestIds")[0].GetString());
         }
         var roundTrippedDiscovery = JsonSerializer.Deserialize<RepoDiscoveryResponse>(discoveryJson, JsonOptions);
         Assert.NotNull(roundTrippedDiscovery);
@@ -294,17 +314,25 @@ public sealed class ContractSerializationTests
         Assert.Single(roundTrippedDiscovery.Manifests);
         Assert.Equal(manifest.Id, roundTrippedDiscovery.Manifests[0].Id);
         Assert.Equal(manifest.SupportingFiles, roundTrippedDiscovery.Manifests[0].SupportingFiles);
+        Assert.NotNull(roundTrippedDiscovery.Workspaces);
+        Assert.Single(roundTrippedDiscovery.Workspaces);
+        Assert.Equal(workspace.Kind, roundTrippedDiscovery.Workspaces[0].Kind);
+        Assert.Equal(workspace.ManifestIds, roundTrippedDiscovery.Workspaces[0].ManifestIds);
 
         var export = new ReportExportRequest(
             AnalysisId: "job-1",
             Format: ReportFormat.Markdown,
-            MinRiskLevel: RiskLevel.Medium);
+            MinRiskLevel: RiskLevel.Medium,
+            ProjectManifestId: "m-1",
+            GroupByProject: true);
         var exportJson = JsonSerializer.Serialize(export, JsonOptions);
         using (var doc = JsonDocument.Parse(exportJson))
         {
             Assert.Equal("job-1", doc.RootElement.GetProperty("analysisId").GetString());
             Assert.Equal("markdown", doc.RootElement.GetProperty("format").GetString());
             Assert.Equal("Medium", doc.RootElement.GetProperty("minRiskLevel").GetString());
+            Assert.Equal("m-1", doc.RootElement.GetProperty("projectManifestId").GetString());
+            Assert.True(doc.RootElement.GetProperty("groupByProject").GetBoolean());
         }
         Assert.Equal(export, JsonSerializer.Deserialize<ReportExportRequest>(exportJson, JsonOptions));
     }

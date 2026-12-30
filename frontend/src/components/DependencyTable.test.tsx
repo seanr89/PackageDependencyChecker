@@ -633,4 +633,107 @@ describe('DependencyTable & SummaryCards', () => {
     expect(screen.getByText('kev-high-epss-pkg')).toBeInTheDocument();
     expect(screen.queryByText('low-epss-pkg')).not.toBeInTheDocument();
   });
+
+  it('supports project filtering, project badge display, and Group by Project mode', async () => {
+    const user = userEvent.setup();
+    const projects = [
+      {
+        manifestId: 'm-api',
+        projectName: 'DepAnalyzer.Api',
+        ecosystem: 'nuget' as const,
+        primaryManifestFile: 'backend/DepAnalyzer.Api/DepAnalyzer.Api.csproj',
+        summary: {
+          totalPackages: 1,
+          upgradeablePackages: 1,
+          riskCounts: { Critical: 0, High: 1, Medium: 0, Low: 0 },
+          totalCvesFixedByUpgrades: 0,
+        },
+      },
+      {
+        manifestId: 'm-web',
+        projectName: 'frontend',
+        ecosystem: 'npm' as const,
+        primaryManifestFile: 'frontend/package.json',
+        summary: {
+          totalPackages: 1,
+          upgradeablePackages: 1,
+          riskCounts: { Critical: 0, High: 0, Medium: 0, Low: 1 },
+          totalCvesFixedByUpgrades: 0,
+        },
+      },
+    ];
+    const multiPackages: PackageAnalysisResult[] = [
+      makePkg({
+        id: 'm-api::nuget:newtonsoft.json@12.0.3',
+        name: 'Newtonsoft.Json',
+        ecosystem: 'nuget',
+        riskLevel: 'High',
+        riskScore: 60,
+        projectName: 'DepAnalyzer.Api',
+        manifestId: 'm-api',
+        manifestFile: 'backend/DepAnalyzer.Api/DepAnalyzer.Api.csproj',
+      }),
+      makePkg({
+        id: 'm-web::npm:lodash@4.17.20',
+        name: 'lodash',
+        ecosystem: 'npm',
+        riskLevel: 'Low',
+        riskScore: 20,
+        projectName: 'frontend',
+        manifestId: 'm-web',
+        manifestFile: 'frontend/package.json',
+      }),
+    ];
+
+    function MultiProjectHarness() {
+      const [projectFilter, setProjectFilter] = useState<string | null>(null);
+      return (
+        <DependencyTable
+          packages={multiPackages}
+          projects={projects}
+          projectFilter={projectFilter}
+          onProjectFilterChange={setProjectFilter}
+          searchQuery=""
+          riskTierFilter={null}
+          cveSeverityFilter={null}
+          quickWinsOnly={false}
+          upgradeableOnly={false}
+          directOnly={false}
+          hasCvesOnly={false}
+          selectedPackageId={null}
+          onSearchChange={vi.fn()}
+          onToggleUpgradeable={vi.fn()}
+          onToggleDirect={vi.fn()}
+          onToggleHasCves={vi.fn()}
+          onSelectAllChip={vi.fn()}
+          onClearRiskFilter={vi.fn()}
+          onClearCveFilter={vi.fn()}
+          onClearQuickWins={vi.fn()}
+          onClearAllFilters={() => setProjectFilter(null)}
+          onSelectPackage={vi.fn()}
+        />
+      );
+    }
+
+    render(<MultiProjectHarness />);
+
+    expect(screen.getByText('Newtonsoft.Json')).toBeInTheDocument();
+    expect(screen.getByText('lodash')).toBeInTheDocument();
+
+    // Toggle Group by Project
+    const groupBtn = screen.getByRole('button', { name: /Group by Project/i });
+    await user.click(groupBtn);
+    expect(groupBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('backend/DepAnalyzer.Api/DepAnalyzer.Api.csproj')).toBeInTheDocument();
+    expect(screen.getByText('frontend/package.json')).toBeInTheDocument();
+
+    // Filter to frontend project
+    await user.selectOptions(screen.getByLabelText('Filter by project'), 'm-web');
+    expect(screen.getByText('lodash')).toBeInTheDocument();
+    expect(screen.queryByText('Newtonsoft.Json')).not.toBeInTheDocument();
+
+    // Remove via removable pill
+    await user.click(screen.getByRole('button', { name: 'Remove project filter frontend' }));
+    expect(screen.getByText('Newtonsoft.Json')).toBeInTheDocument();
+  });
 });

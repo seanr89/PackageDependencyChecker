@@ -79,6 +79,38 @@ public static class AnalysisEndpoints
         var rawManifestId = form.TryGetValue("manifestId", out var manifestIdValues)
             ? manifestIdValues.ToString().Trim()
             : null;
+        var rawWorkspaceId = form.TryGetValue("workspaceId", out var workspaceIdValues)
+            ? workspaceIdValues.ToString().Trim()
+            : null;
+        var scanAll = form.TryGetValue("scanAll", out var scanAllValues) &&
+                      bool.TryParse(scanAllValues.ToString().Trim(), out var parsedScanAll) &&
+                      parsedScanAll;
+
+        var manifestIds = new List<string>();
+        var seenManifestIds = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(rawManifestId) && seenManifestIds.Add(rawManifestId))
+        {
+            manifestIds.Add(rawManifestId);
+        }
+
+        if (form.TryGetValue("manifestIds", out var manifestIdsValues))
+        {
+            foreach (var rawEntry in manifestIdsValues)
+            {
+                if (string.IsNullOrWhiteSpace(rawEntry))
+                {
+                    continue;
+                }
+
+                foreach (var part in rawEntry.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!string.IsNullOrWhiteSpace(part) && seenManifestIds.Add(part))
+                    {
+                        manifestIds.Add(part);
+                    }
+                }
+            }
+        }
 
         string? canonicalRepoPath = null;
         if (!string.IsNullOrWhiteSpace(rawRepoPath))
@@ -92,17 +124,19 @@ public static class AnalysisEndpoints
             }
         }
 
-        var manifestId = string.IsNullOrWhiteSpace(rawManifestId) ? null : rawManifestId;
+        var manifestId = manifestIds.Count == 1 ? manifestIds[0] : null;
+        var workspaceId = string.IsNullOrWhiteSpace(rawWorkspaceId) ? null : rawWorkspaceId;
+        var isRepoSelectionMode = manifestIds.Count > 0 || workspaceId is not null || scanAll;
         var uploadedFiles = form.Files;
 
-        if (manifestId is not null)
+        if (isRepoSelectionMode)
         {
             if (canonicalRepoPath is null)
             {
                 return Results.Problem(
                     statusCode: StatusCodes.Status400BadRequest,
                     title: "Missing repoPath",
-                    detail: "repoPath is required when manifestId is specified.");
+                    detail: "repoPath is required when manifestId, manifestIds, workspaceId, or scanAll is specified.");
             }
 
             if (uploadedFiles.Count > 0)
@@ -110,7 +144,7 @@ public static class AnalysisEndpoints
                 return Results.Problem(
                     statusCode: StatusCodes.Status400BadRequest,
                     title: "Ambiguous manifest input",
-                    detail: "Provide either uploaded manifest files or repoPath + manifestId, not both.");
+                    detail: "Provide either uploaded manifest files or repoPath with manifest/workspace selection, not both.");
             }
 
             return await EnqueueJobAsync(
@@ -120,7 +154,10 @@ public static class AnalysisEndpoints
                 files: [],
                 repoPath: canonicalRepoPath,
                 manifestId: manifestId,
-                cancellationToken).ConfigureAwait(false);
+                manifestIds: manifestIds.Count > 0 ? manifestIds : null,
+                workspaceId: workspaceId,
+                scanAll: scanAll,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
         if (uploadedFiles.Count == 0)
@@ -244,7 +281,10 @@ public static class AnalysisEndpoints
             manifestInputs,
             canonicalRepoPath,
             manifestId: null,
-            cancellationToken).ConfigureAwait(false);
+            manifestIds: null,
+            workspaceId: null,
+            scanAll: false,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<IResult> EnqueueJobAsync(
@@ -254,6 +294,9 @@ public static class AnalysisEndpoints
         IReadOnlyList<ManifestFileInput> files,
         string? repoPath,
         string? manifestId,
+        IReadOnlyList<string>? manifestIds,
+        string? workspaceId,
+        bool scanAll,
         CancellationToken cancellationToken)
     {
         var analysisId = Guid.NewGuid().ToString("N");
@@ -267,7 +310,11 @@ public static class AnalysisEndpoints
             ExpectedEcosystem: expectedEcosystem,
             Files: files,
             RepoPath: repoPath,
-            ManifestId: manifestId);
+            ManifestId: manifestId,
+            InitialWarnings: null,
+            ManifestIds: manifestIds,
+            WorkspaceId: workspaceId,
+            ScanAll: scanAll);
 
         await jobRunner.EnqueueAsync(jobRequest, cancellationToken).ConfigureAwait(false);
 

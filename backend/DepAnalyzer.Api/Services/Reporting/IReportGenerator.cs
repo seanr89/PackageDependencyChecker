@@ -12,5 +12,7 @@ public interface IReportGenerator
     GeneratedReport Generate(
         AnalysisResponse analysis,
         ReportFormat format,
-        RiskLevel? minRiskLevel = null);
+        RiskLevel? minRiskLevel = null,
+        string? projectManifestId = null,
+        bool groupByProject = false);
 }
