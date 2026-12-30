@@ -215,6 +215,32 @@ public sealed class RiskScoringEngineTests
         Assert.DoesNotContain(result.RiskFactors, f => f.Contains("usage", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData("1.0.0", "1.0.1", 20, RiskLevel.Low, true)]
+    [InlineData("1.0.0", "1.2.0", 30, RiskLevel.Medium, false)]
+    [InlineData("1.0.0", "1.1.0-beta.1", 15, RiskLevel.Low, true)]
+    [InlineData("1.0.0", "1.0.0", 0, RiskLevel.Low, false)]
+    public void Score_CveOnlyUsageHits_DoNotInflateUpgradeRiskScore(
+        string currentVersion,
+        string latestVersion,
+        int expectedScore,
+        RiskLevel expectedLevel,
+        bool expectedQuickWin)
+    {
+        var result = _engine.Score(CreateInput(
+            currentVersion: currentVersion,
+            latestVersion: latestVersion,
+            isDirect: true,
+            scope: DependencyScope.Runtime,
+            advisories: [SampleAdvisory("CVE-2026-1234", AdvisorySeverity.Critical)],
+            usageLocations: [SampleUsage()]));
+
+        Assert.Equal(expectedScore, result.RiskScore);
+        Assert.Equal(expectedLevel, result.RiskLevel);
+        Assert.Equal(expectedQuickWin, result.IsQuickWin);
+        Assert.DoesNotContain(result.RiskFactors, f => f.Contains("usage", StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public void Score_ConfirmedRepoUsageWithBreakingChangesOnMinorJump_AddsUsagePenalty()
     {

@@ -74,6 +74,7 @@ export function App() {
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
   const [kevOnly, setKevOnly] = useState(false);
+  const [usedInCodeOnly, setUsedInCodeOnly] = useState(false);
   const [deprecatedOnly, setDeprecatedOnly] = useState(false);
   const [staleOnly, setStaleOnly] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
@@ -126,6 +127,13 @@ export function App() {
     return [analysis.ecosystem];
   }, [analysis]);
 
+  const usageScanAvailable = useMemo(
+    () =>
+      Boolean(analysis?.repoPath) &&
+      !analysis?.warnings.some((w) => w.code === 'USAGE_SCAN_SKIPPED'),
+    [analysis],
+  );
+
   const resetFilters = () => {
     setSearchQuery('');
     setRiskTierFilter(null);
@@ -136,6 +144,7 @@ export function App() {
     setDirectOnly(false);
     setHasCvesOnly(false);
     setKevOnly(false);
+    setUsedInCodeOnly(false);
     setDeprecatedOnly(false);
     setStaleOnly(false);
     setArchivedOnly(false);
@@ -246,6 +255,7 @@ export function App() {
     setDirectOnly(false);
     setHasCvesOnly(false);
     setKevOnly(false);
+    setUsedInCodeOnly(false);
     setDeprecatedOnly(false);
     setStaleOnly(false);
     setArchivedOnly(false);
@@ -585,15 +595,18 @@ export function App() {
               directOnly={directOnly}
               hasCvesOnly={hasCvesOnly}
               kevOnly={kevOnly}
+              usedInCodeOnly={usedInCodeOnly}
               deprecatedOnly={deprecatedOnly}
               staleOnly={staleOnly}
               archivedOnly={archivedOnly}
+              usageScanAvailable={usageScanAvailable}
               selectedPackageId={selectedPackageId}
               onSearchChange={setSearchQuery}
               onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
               onToggleDirect={() => setDirectOnly((prev) => !prev)}
               onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
               onToggleKev={() => setKevOnly((prev) => !prev)}
+              onToggleUsedInCode={() => setUsedInCodeOnly((prev) => !prev)}
               onToggleDeprecated={() => setDeprecatedOnly((prev) => !prev)}
               onToggleStale={() => setStaleOnly((prev) => !prev)}
               onToggleArchived={() => setArchivedOnly((prev) => !prev)}
@@ -602,6 +615,7 @@ export function App() {
               onClearCveFilter={() => setCveSeverityFilter(null)}
               onClearQuickWins={() => setQuickWinsOnly(false)}
               onClearKev={() => setKevOnly(false)}
+              onClearUsedInCode={() => setUsedInCodeOnly(false)}
               onClearAllFilters={handleClearAllFilters}
               onSelectPackage={handleSelectPackage}
               canUpdatePackages={Boolean(analysis.repoPath)}
@@ -636,6 +650,7 @@ export function App() {
               isUpdating={Boolean(selectedPackage && updatingPackageIds.has(selectedPackage.id))}
               onUpdatePackage={(pkg) => handleUpdatePackages([pkg])}
               primaryManifestFile={selectedPackage?.manifestFile ?? analysis.primaryManifestFile}
+              usageScanAvailable={usageScanAvailable}
             />
           </div>
         )}

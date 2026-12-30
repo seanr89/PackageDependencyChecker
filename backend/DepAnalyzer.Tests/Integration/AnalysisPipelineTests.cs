@@ -433,6 +433,97 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
     }
 
     [Fact]
+    public async Task ModeB_VulnerableDirectPatchPackage_TriggersUsageScannerWithoutAddingRiskPenalty()
+    {
+        var tempDir = Directory.CreateTempSubdirectory("dep-analyzer-modeb-cve-");
+        try
+        {
+            IReadOnlyCollection<UsageScanTarget>? capturedTargets = null;
+            var fakeUsageScanner = new FakeUsageScanner((_, targets) =>
+            {
+                capturedTargets = targets.ToList();
+                var lodash = targets.First(t => t.Name == "lodash");
+                return new UsageScanResult(
+                    new Dictionary<string, IReadOnlyList<UsageLocation>>
+                    {
+                        [lodash.PackageKey] =
+                        [
+                            new UsageLocation("src/util.ts", 2, "import _ from 'lodash';")
+                        ]
+                    },
+                    []);
+            });
+
+            using var factory = CreateFactoryWithFakes(
+                registryClient: new FakeRegistryClient(
+                    Ecosystem.Npm,
+                    queries => new RegistryBatchResult(
+                        queries.ToDictionary(
+                            q => q.PackageKey,
+                            q => new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: q.Name == "lodash" ? "4.17.21" : q.CurrentVersion,
+                                LatestCompatibleVersion: q.Name == "lodash" ? "4.17.21" : q.CurrentVersion,
+                                IsRuntimeCompatible: true)),
+                        [])),
+                advisoryClient: new FakeAdvisoryClient(queries =>
+                {
+                    var lodash = queries.First(q => q.Name == "lodash");
+                    return new AdvisoryLookupResult(
+                        new Dictionary<string, IReadOnlyList<SecurityAdvisory>>
+                        {
+                            [lodash.PackageKey] =
+                            [
+                                new SecurityAdvisory(
+                                    "GHSA-patch-cve",
+                                    AdvisorySeverity.Critical,
+                                    "Prototype pollution",
+                                    FixedInVersion: "4.17.21")
+                            ]
+                        },
+                        TotalCvesFixedByUpgrades: 1,
+                        Warnings: []);
+                }),
+                changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                    new Dictionary<string, PackageChangelogResult>(), [])),
+                usageScanner: fakeUsageScanner);
+
+            using var client = factory.CreateClient();
+            using var form = CreateMultipartForm(
+                ("package.json", SamplePackageJson),
+                ("package-lock.json", SamplePackageLockJson));
+            form.Add(new StringContent(tempDir.FullName), "repoPath");
+
+            using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+            var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+
+            await WaitForCompletionAsync(client, accepted.ResultUrl);
+            using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+            Assert.Equal(HttpStatusCode.OK, resultResponse.StatusCode);
+            var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+            Assert.NotNull(capturedTargets);
+            var scannedTarget = Assert.Single(capturedTargets);
+            Assert.Equal("lodash", scannedTarget.Name);
+            Assert.Equal(SemVerJump.Patch, scannedTarget.SemVerJump);
+            Assert.True(scannedTarget.HasSecurityAdvisories);
+
+            var lodashResult = Assert.Single(analysis.Packages, p => p.Name == "lodash");
+            var usage = Assert.Single(lodashResult.UsageLocations);
+            Assert.Equal("src/util.ts", usage.FilePath);
+            // Patch(5) + DirectRuntime(15) = 20 -> Low (must NOT add +25 usage penalty)
+            Assert.Equal(20, lodashResult.RiskScore);
+            Assert.Equal(RiskLevel.Low, lodashResult.RiskLevel);
+            Assert.DoesNotContain(lodashResult.RiskFactors, f => f.Contains("usage", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task UploadWithRepoPath_WithoutUsageScanner_EmitsUsageScanSkippedWarningAndCompletes()
     {
         var tempDir = Directory.CreateTempSubdirectory("dep-analyzer-nousage-");

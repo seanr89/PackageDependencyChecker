@@ -49,6 +49,7 @@ import {
   getSecurityImpactSortValue,
   getSemVerJumpSortValue,
   getUsageFileCount,
+  getUsageReachabilityStatus,
   hasActiveFilters,
   hasCompatibleSteppingStone,
   hasKevAdvisory,
@@ -71,15 +72,18 @@ export interface DependencyTableProps {
   directOnly: boolean;
   hasCvesOnly: boolean;
   kevOnly?: boolean;
+  usedInCodeOnly?: boolean;
   deprecatedOnly?: boolean;
   staleOnly?: boolean;
   archivedOnly?: boolean;
+  usageScanAvailable?: boolean;
   selectedPackageId: string | null;
   onSearchChange: (value: string) => void;
   onToggleUpgradeable: () => void;
   onToggleDirect: () => void;
   onToggleHasCves: () => void;
   onToggleKev?: () => void;
+  onToggleUsedInCode?: () => void;
   onToggleDeprecated?: () => void;
   onToggleStale?: () => void;
   onToggleArchived?: () => void;
@@ -88,6 +92,7 @@ export interface DependencyTableProps {
   onClearCveFilter: () => void;
   onClearQuickWins: () => void;
   onClearKev?: () => void;
+  onClearUsedInCode?: () => void;
   onClearAllFilters: () => void;
   onSelectPackage: (pkg: PackageAnalysisResult) => void;
   canUpdatePackages?: boolean;
@@ -126,15 +131,18 @@ export function DependencyTable({
   directOnly,
   hasCvesOnly,
   kevOnly = false,
+  usedInCodeOnly = false,
   deprecatedOnly = false,
   staleOnly = false,
   archivedOnly = false,
+  usageScanAvailable = false,
   selectedPackageId,
   onSearchChange,
   onToggleUpgradeable,
   onToggleDirect,
   onToggleHasCves,
   onToggleKev,
+  onToggleUsedInCode,
   onToggleDeprecated,
   onToggleStale,
   onToggleArchived,
@@ -143,6 +151,7 @@ export function DependencyTable({
   onClearCveFilter,
   onClearQuickWins,
   onClearKev,
+  onClearUsedInCode,
   onClearAllFilters,
   onSelectPackage,
   canUpdatePackages = false,
@@ -178,6 +187,7 @@ export function DependencyTable({
       directOnly,
       hasCvesOnly,
       kevOnly,
+      usedInCodeOnly,
       deprecatedOnly,
       staleOnly,
       archivedOnly,
@@ -192,6 +202,7 @@ export function DependencyTable({
       directOnly,
       hasCvesOnly,
       kevOnly,
+      usedInCodeOnly,
       deprecatedOnly,
       staleOnly,
       archivedOnly,
@@ -508,6 +519,8 @@ export function DependencyTable({
           const breakingCount = pkg.breakingChanges.length;
           const fileCount = getUsageFileCount(pkg);
           const totalHits = pkg.usageLocations.length;
+          const reachabilityStatus = getUsageReachabilityStatus(pkg, usageScanAvailable);
+          const hasVulnerabilities = pkg.securityAdvisories.length > 0;
           return (
             <div className="space-y-1 whitespace-nowrap">
               <div className="flex items-center gap-2">
@@ -524,7 +537,7 @@ export function DependencyTable({
                   {pkg.riskScore}
                 </span>
               </div>
-              {(breakingCount > 0 || fileCount > 0) && (
+              {(breakingCount > 0 || reachabilityStatus !== 'not-scanned') && (
                 <div className="flex flex-wrap items-center gap-1">
                   {breakingCount > 0 && (
                     <span
@@ -535,13 +548,31 @@ export function DependencyTable({
                       {breakingCount} breaking
                     </span>
                   )}
-                  {fileCount > 0 && (
+                  {reachabilityStatus === 'imported' && (
                     <span
-                      className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-700 ring-1 ring-inset ring-slate-500/20"
-                      title={`${totalHits} match${totalHits === 1 ? '' : 'es'} across ${fileCount} file${fileCount === 1 ? '' : 's'}`}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                        hasVulnerabilities
+                          ? 'bg-indigo-50 text-indigo-800 ring-indigo-600/25'
+                          : 'bg-slate-100 text-slate-700 ring-slate-500/20'
+                      }`}
+                      title={`Imported in repo: ${totalHits} match${totalHits === 1 ? '' : 'es'} across ${fileCount} file${fileCount === 1 ? '' : 's'}`}
                     >
-                      <FileCode2 className="h-2.5 w-2.5 text-slate-500" aria-hidden="true" />
-                      {fileCount} {fileCount === 1 ? 'file' : 'files'}
+                      <FileCode2
+                        className={`h-2.5 w-2.5 ${hasVulnerabilities ? 'text-indigo-600' : 'text-slate-500'}`}
+                        aria-hidden="true"
+                      />
+                      <span>Imported in repo</span>
+                      <span className="font-mono tabular-nums opacity-80">
+                        {fileCount} {fileCount === 1 ? 'file' : 'files'}
+                      </span>
+                    </span>
+                  )}
+                  {reachabilityStatus === 'no-direct-imports' && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 ring-1 ring-inset ring-slate-400/25"
+                      title="No direct imports found in scanned source files. Caveat: transitive dependencies, indirect calls, dynamic imports, or reflection may still invoke this package."
+                    >
+                      No direct imports found
                     </span>
                   )}
                 </div>
@@ -691,6 +722,7 @@ export function DependencyTable({
       isAnyUpdating,
       onUpdatePackages,
       updatingPackageIds,
+      usageScanAvailable,
       visibleUpdatablePackages.length,
     ],
   );
@@ -877,6 +909,21 @@ export function DependencyTable({
               </button>
             )}
 
+            {onToggleUsedInCode && (
+              <button
+                type="button"
+                onClick={onToggleUsedInCode}
+                aria-pressed={usedInCodeOnly}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                  usedInCodeOnly
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                Used in code
+              </button>
+            )}
+
             {onToggleDeprecated && (
               <button
                 type="button"
@@ -1003,6 +1050,22 @@ export function DependencyTable({
                     onClick={onClearKev}
                     aria-label="Remove CISA KEV filter"
                     className="rounded-full p-0.5 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </span>
+            )}
+
+            {usedInCodeOnly && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-800">
+                Used in code
+                {onClearUsedInCode && (
+                  <button
+                    type="button"
+                    onClick={onClearUsedInCode}
+                    aria-label="Remove Used in code filter"
+                    className="rounded-full p-0.5 hover:bg-indigo-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
                   </button>

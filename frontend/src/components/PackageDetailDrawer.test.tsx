@@ -435,4 +435,78 @@ describe('PackageDetailDrawer', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByText('Project: DepAnalyzer.Api')).toBeInTheDocument();
   });
+
+  it('shows Imported in repo status and CVE-only triage note for Patch/Minor vulnerable packages', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          semVerJump: 'Patch',
+          riskLevel: 'Low',
+          riskScore: 20,
+          breakingChanges: [],
+          securityAdvisories: [
+            { id: 'GHSA-patch-1', severity: 'High', summary: 'Fixable flaw', fixedInVersion: '0.27.3' },
+          ],
+          usageLocations: [
+            { filePath: 'src/lib/api.ts', lineNumber: 12, snippet: "import axios from 'axios';" },
+          ],
+        })}
+        onClose={vi.fn()}
+        usageScanAvailable={true}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Imported in repo')).toBeInTheDocument();
+    const summary = within(dialog).getByRole('status', { name: 'Codebase reachability summary' });
+    expect(summary).toHaveTextContent(/1 match across 1 file/i);
+    expect(summary).toHaveTextContent(/does not add the \+25/i);
+  });
+
+  it('shows No direct imports found with transitive caveat when usage scan ran on vulnerable direct package', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          semVerJump: 'Patch',
+          riskLevel: 'Low',
+          riskScore: 20,
+          breakingChanges: [],
+          securityAdvisories: [
+            { id: 'GHSA-unused-1', severity: 'High', summary: 'Issue', fixedInVersion: '0.27.3' },
+          ],
+          usageLocations: [],
+        })}
+        onClose={vi.fn()}
+        usageScanAvailable={true}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('No direct imports found')).toBeInTheDocument();
+    const caveat = within(dialog).getByRole('status', { name: 'No direct imports caveat' });
+    expect(caveat).toHaveTextContent(/transitive dependencies/i);
+    expect(caveat).toHaveTextContent(/indirect calls/i);
+  });
+
+  it('explains direct-only scanning for transitive packages when usage scan ran', () => {
+    render(
+      <PackageDetailDrawer
+        pkg={makePackage({
+          isDirect: false,
+          semVerJump: 'Patch',
+          breakingChanges: [],
+          securityAdvisories: [
+            { id: 'GHSA-trans-1', severity: 'Medium', summary: 'Issue' },
+          ],
+          usageLocations: [],
+        })}
+        onClose={vi.fn()}
+        usageScanAvailable={true}
+      />,
+    );
+
+    expect(
+      screen.getByText(/direct import scanning runs for direct npm and NuGet dependencies only/i),
+    ).toBeInTheDocument();
+  });
 });

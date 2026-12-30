@@ -135,8 +135,13 @@ export function generatePrDescription(
       const kevText = advisory.isKnownExploited === true ? ' **[CISA KEV]**' : '';
       const epssFormatted = formatEpssPercent(advisory.epssScore);
       const epssText = epssFormatted ? ` · EPSS ${epssFormatted}` : '';
+      const usageFileCount = new Set(pkg.usageLocations.map((loc) => loc.filePath)).size;
+      const usageText =
+        usageFileCount > 0
+          ? ` · Imported in repo (${usageFileCount} ${usageFileCount === 1 ? 'file' : 'files'})`
+          : '';
       lines.push(
-        `- **\`${escapeCode(pkg.name)}\`** — **${advisory.severity}** ${idLabel}${kevText}${epssText}: ${escapeText(advisory.summary)}${fixedText}`,
+        `- **\`${escapeCode(pkg.name)}\`** — **${advisory.severity}** ${idLabel}${kevText}${epssText}${usageText}: ${escapeText(advisory.summary)}${fixedText}`,
       );
     }
     lines.push('');

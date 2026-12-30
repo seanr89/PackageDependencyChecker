@@ -57,7 +57,7 @@ const SCAN_STEPS = [
     source: 'Attached local repository',
     icon: Code2,
     description:
-      'When a local repository path is provided, searches your source files for imports, using statements, and matched breaking-change symbols.',
+      'When a local repository path is provided, searches your source files for imports, using statements, and matched breaking-change symbols on direct Major, breaking, and vulnerable (CVE) packages for reachability triage.',
   },
 ];
 
@@ -106,7 +106,11 @@ const SCORE_WEIGHTS: Array<{ factor: string; weight: string; note: string }> = [
   { factor: 'Direct runtime dependency', weight: '+15', note: 'Not transitive, dev, or test' },
   { factor: 'Dev or test dependency', weight: '−15', note: 'Non-production discount' },
   { factor: 'Breaking changes detected', weight: '+20', note: 'From release notes / changelogs' },
-  { factor: 'Confirmed repo usage', weight: '+25', note: 'On major or breaking upgrades' },
+  {
+    factor: 'Confirmed repo usage',
+    weight: '+25',
+    note: 'On major or breaking upgrades only (CVE-only hits do not add +25)',
+  },
   {
     factor: 'Target runtime incompatible',
     weight: '+40',

@@ -72,8 +72,15 @@ public static class PrDescriptionGenerator
                 var epssText = adv.EpssScore.HasValue
                     ? $" · EPSS {FormatEpssPercent(adv.EpssScore.Value)}"
                     : string.Empty;
+                var usageFileCount = pkg.UsageLocations
+                    .Select(l => l.FilePath)
+                    .Distinct(StringComparer.Ordinal)
+                    .Count();
+                var usageText = usageFileCount > 0
+                    ? $" · Imported in repo ({usageFileCount} {(usageFileCount == 1 ? "file" : "files")})"
+                    : string.Empty;
                 sb.AppendLine(
-                    $"- **`{EscapeCode(pkg.Name)}`** — **{adv.Severity}** {idLabel}{kevText}{epssText}: {EscapeText(adv.Summary)}{fixedText}");
+                    $"- **`{EscapeCode(pkg.Name)}`** — **{adv.Severity}** {idLabel}{kevText}{epssText}{usageText}: {EscapeText(adv.Summary)}{fixedText}");
             }
             sb.AppendLine();
         }

@@ -162,6 +162,116 @@ public sealed class ReportGeneratorTests : IClassFixture<WebApplicationFactory<P
     }
 
     [Fact]
+    public void GenerateReports_WithModeBUsageScan_SurfacesImportedAndNoDirectImportsWithCaveat()
+    {
+        var analysis = new AnalysisResponse(
+            AnalysisId: "scan-reach-001",
+            GeneratedAtUtc: new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero),
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "ReachabilityApp",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(
+                TotalPackages: 2,
+                UpgradeablePackages: 2,
+                RiskCounts: new Dictionary<RiskLevel, int>
+                {
+                    [RiskLevel.Critical] = 0,
+                    [RiskLevel.High] = 0,
+                    [RiskLevel.Medium] = 0,
+                    [RiskLevel.Low] = 2
+                },
+                TotalCvesFixedByUpgrades: 2),
+            Packages:
+            [
+                new PackageAnalysisResult(
+                    Id: "npm:used-vuln@1.0.0",
+                    Name: "used-vuln",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "1.0.0",
+                    LatestVersion: "1.0.1",
+                    LatestCompatibleVersion: "1.0.1",
+                    SemVerJump: SemVerJump.Patch,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["ReachabilityApp", "used-vuln"],
+                    RiskLevel: RiskLevel.Low,
+                    RiskScore: 20,
+                    RiskFactors: ["Patch jump (+5)", "Direct runtime (+15)"],
+                    SecurityAdvisories:
+                    [
+                        new SecurityAdvisory("GHSA-used-1", AdvisorySeverity.High, "Issue", FixedInVersion: "1.0.1")
+                    ],
+                    BreakingChanges: [],
+                    UsageLocations:
+                    [
+                        new UsageLocation("src/index.ts", 1, "import u from 'used-vuln';<script>alert(1)</script>")
+                    ]),
+                new PackageAnalysisResult(
+                    Id: "npm:unused-vuln@2.0.0",
+                    Name: "unused-vuln",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "2.0.0",
+                    LatestVersion: "2.0.1",
+                    LatestCompatibleVersion: "2.0.1",
+                    SemVerJump: SemVerJump.Patch,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["ReachabilityApp", "unused-vuln"],
+                    RiskLevel: RiskLevel.Low,
+                    RiskScore: 20,
+                    RiskFactors: ["Patch jump (+5)", "Direct runtime (+15)"],
+                    SecurityAdvisories:
+                    [
+                        new SecurityAdvisory("GHSA-unused-1", AdvisorySeverity.Medium, "Issue", FixedInVersion: "2.0.1")
+                    ],
+                    BreakingChanges: [],
+                    UsageLocations: [])
+            ],
+            Warnings: [],
+            RepoPath: "/repo/path");
+
+        var md = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Markdown).Content);
+        Assert.Contains("| Code Usage |", md);
+        Assert.Contains("Imported in repo (1 file)", md);
+        Assert.Contains("No direct imports found", md);
+        Assert.Contains("transitive dependencies", md);
+
+        var html = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Html).Content);
+        Assert.Contains("tag-usage-found", html);
+        Assert.Contains("tag-usage-none", html);
+        Assert.Contains("Imported in repo", html);
+        Assert.Contains("No direct imports found", html);
+        Assert.Contains("transitive dependencies", html);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", html);
+        Assert.DoesNotContain("<script>alert(1)</script>", html, StringComparison.OrdinalIgnoreCase);
+
+        var json = Encoding.UTF8.GetString(_generator.Generate(analysis, ReportFormat.Json).Content);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("/repo/path", doc.RootElement.GetProperty("repoPath").GetString());
+        var usedPkg = doc.RootElement.GetProperty("packages")
+            .EnumerateArray()
+            .First(p => p.GetProperty("name").GetString() == "used-vuln");
+        Assert.Equal(1, usedPkg.GetProperty("usageLocations").GetArrayLength());
+
+        // Without RepoPath, "No direct imports found" must NOT appear
+        var modeA = analysis with { RepoPath = null };
+        var modeAMd = Encoding.UTF8.GetString(_generator.Generate(modeA, ReportFormat.Markdown).Content);
+        var modeAHtml = Encoding.UTF8.GetString(_generator.Generate(modeA, ReportFormat.Html).Content);
+        Assert.DoesNotContain("No direct imports found", modeAMd);
+        Assert.DoesNotContain("No direct imports found", modeAHtml);
+
+        // With USAGE_SCAN_SKIPPED warning, "No direct imports found" must NOT appear
+        var skipped = analysis with
+        {
+            Warnings = [new AnalysisWarning(WarningCode.UsageScanSkipped, AnalysisStage.Usage, "Skipped.")]
+        };
+        var skippedMd = Encoding.UTF8.GetString(_generator.Generate(skipped, ReportFormat.Markdown).Content);
+        var skippedHtml = Encoding.UTF8.GetString(_generator.Generate(skipped, ReportFormat.Html).Content);
+        Assert.DoesNotContain("No direct imports found", skippedMd);
+        Assert.DoesNotContain("No direct imports found", skippedHtml);
+    }
+
+    [Fact]
     public void GenerateJson_WithFullFixtureAndFilter_PreservesCamelCaseAndSummaryContext()
     {
         var analysis = CreateFullFixture();

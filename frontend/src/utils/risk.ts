@@ -29,6 +29,7 @@ export interface DashboardFilters {
   directOnly: boolean;
   hasCvesOnly: boolean;
   kevOnly?: boolean;
+  usedInCodeOnly?: boolean;
   deprecatedOnly?: boolean;
   staleOnly?: boolean;
   archivedOnly?: boolean;
@@ -115,6 +116,11 @@ export function hasCompatibleSteppingStone(pkg: PackageAnalysisResult): boolean 
   );
 }
 
+export type UsageReachabilityStatus =
+  | 'imported'
+  | 'no-direct-imports'
+  | 'not-scanned';
+
 /**
  * Count distinct source files containing usage matches for a package.
  */
@@ -123,6 +129,43 @@ export function getUsageFileCount(pkg: PackageAnalysisResult): number {
     return 0;
   }
   return new Set(pkg.usageLocations.map((loc) => loc.filePath)).size;
+}
+
+/**
+ * True when direct import/usage matches were captured for this package.
+ */
+export function isUsedInCode(pkg: PackageAnalysisResult): boolean {
+  return pkg.usageLocations.length > 0;
+}
+
+/**
+ * True when a package qualifies for Mode B local usage scanning:
+ * direct npm/NuGet dependency that is Major, has breaking changes, or has security advisories.
+ */
+export function isUsageScanEligible(pkg: PackageAnalysisResult): boolean {
+  return (
+    pkg.isDirect &&
+    (pkg.ecosystem === 'npm' || pkg.ecosystem === 'nuget') &&
+    (pkg.semVerJump === 'Major' ||
+      pkg.breakingChanges.length > 0 ||
+      pkg.securityAdvisories.length > 0)
+  );
+}
+
+/**
+ * Classifies reachability evidence for display in tables and detail drawers.
+ */
+export function getUsageReachabilityStatus(
+  pkg: PackageAnalysisResult,
+  usageScanAvailable: boolean,
+): UsageReachabilityStatus {
+  if (pkg.usageLocations.length > 0) {
+    return 'imported';
+  }
+  if (usageScanAvailable && isUsageScanEligible(pkg)) {
+    return 'no-direct-imports';
+  }
+  return 'not-scanned';
 }
 
 export function isPackageDeprecated(pkg: PackageAnalysisResult): boolean {
@@ -299,6 +342,7 @@ export function hasActiveFilters(filters: DashboardFilters): boolean {
     filters.directOnly ||
     filters.hasCvesOnly ||
     Boolean(filters.kevOnly) ||
+    Boolean(filters.usedInCodeOnly) ||
     Boolean(filters.deprecatedOnly) ||
     Boolean(filters.staleOnly) ||
     Boolean(filters.archivedOnly)
@@ -343,6 +387,9 @@ export function filterPackages(
       return false;
     }
     if (filters.kevOnly && !hasKevAdvisory(pkg)) {
+      return false;
+    }
+    if (filters.usedInCodeOnly && !isUsedInCode(pkg)) {
       return false;
     }
     if (filters.deprecatedOnly && !isPackageDeprecated(pkg)) {
