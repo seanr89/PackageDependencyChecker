@@ -8,7 +8,8 @@ public sealed record UsageScanTarget(
     Ecosystem Ecosystem,
     bool IsDirect,
     SemVerJump SemVerJump,
-    IReadOnlyList<BreakingChangeItem> BreakingChanges);
+    IReadOnlyList<BreakingChangeItem> BreakingChanges,
+    bool HasSecurityAdvisories = false);
 
 public sealed record UsageScanResult(
     IReadOnlyDictionary<string, IReadOnlyList<UsageLocation>> LocationsByPackage,

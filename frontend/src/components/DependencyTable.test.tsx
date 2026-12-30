@@ -121,6 +121,7 @@ function DashboardHarness({
   onCopyQuickWinsPr,
   onOpenQuickWinsBranch,
   onCopyPrDescription,
+  usageScanAvailable = false,
 }: {
   packages?: PackageAnalysisResult[];
   summary?: AnalysisSummary;
@@ -131,6 +132,7 @@ function DashboardHarness({
   onCopyQuickWinsPr?: () => void;
   onOpenQuickWinsBranch?: () => void;
   onCopyPrDescription?: (packages: PackageAnalysisResult[]) => void | Promise<void>;
+  usageScanAvailable?: boolean;
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [riskTierFilter, setRiskTierFilter] = useState<RiskLevel | null>(null);
@@ -141,6 +143,7 @@ function DashboardHarness({
   const [directOnly, setDirectOnly] = useState(false);
   const [hasCvesOnly, setHasCvesOnly] = useState(false);
   const [kevOnly, setKevOnly] = useState(false);
+  const [usedInCodeOnly, setUsedInCodeOnly] = useState(false);
   const [deprecatedOnly, setDeprecatedOnly] = useState(false);
   const [staleOnly, setStaleOnly] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
@@ -155,6 +158,7 @@ function DashboardHarness({
     setDirectOnly(false);
     setHasCvesOnly(false);
     setKevOnly(false);
+    setUsedInCodeOnly(false);
     setDeprecatedOnly(false);
     setStaleOnly(false);
     setArchivedOnly(false);
@@ -187,15 +191,18 @@ function DashboardHarness({
         directOnly={directOnly}
         hasCvesOnly={hasCvesOnly}
         kevOnly={kevOnly}
+        usedInCodeOnly={usedInCodeOnly}
         deprecatedOnly={deprecatedOnly}
         staleOnly={staleOnly}
         archivedOnly={archivedOnly}
+        usageScanAvailable={usageScanAvailable}
         selectedPackageId={selectedPackageId}
         onSearchChange={setSearchQuery}
         onToggleUpgradeable={() => setUpgradeableOnly((prev) => !prev)}
         onToggleDirect={() => setDirectOnly((prev) => !prev)}
         onToggleHasCves={() => setHasCvesOnly((prev) => !prev)}
         onToggleKev={() => setKevOnly((prev) => !prev)}
+        onToggleUsedInCode={() => setUsedInCodeOnly((prev) => !prev)}
         onToggleDeprecated={() => setDeprecatedOnly((prev) => !prev)}
         onToggleStale={() => setStaleOnly((prev) => !prev)}
         onToggleArchived={() => setArchivedOnly((prev) => !prev)}
@@ -204,6 +211,7 @@ function DashboardHarness({
         onClearCveFilter={() => setCveSeverityFilter(null)}
         onClearQuickWins={() => setQuickWinsOnly(false)}
         onClearKev={() => setKevOnly(false)}
+        onClearUsedInCode={() => setUsedInCodeOnly(false)}
         onClearAllFilters={clearAll}
         onSelectPackage={(pkg) => {
           setSelectedPackageId(pkg.id);
@@ -735,5 +743,91 @@ describe('DependencyTable & SummaryCards', () => {
     // Remove via removable pill
     await user.click(screen.getByRole('button', { name: 'Remove project filter frontend' }));
     expect(screen.getByText('Newtonsoft.Json')).toBeInTheDocument();
+  });
+
+  it('shows Imported in repo vs No direct imports found badges and filters with Used in code chip', async () => {
+    const user = userEvent.setup();
+    const reachPackages: PackageAnalysisResult[] = [
+      makePkg({
+        name: 'vuln-imported',
+        isDirect: true,
+        riskLevel: 'Low',
+        riskScore: 20,
+        semVerJump: 'Patch',
+        securityAdvisories: [
+          { id: 'GHSA-1', severity: 'High', summary: 'Issue', fixedInVersion: '1.0.1' },
+        ],
+        usageLocations: [
+          { filePath: 'src/app.ts', lineNumber: 1, snippet: "import x from 'vuln-imported';" },
+        ],
+      }),
+      makePkg({
+        name: 'vuln-unused',
+        isDirect: true,
+        riskLevel: 'Low',
+        riskScore: 20,
+        semVerJump: 'Patch',
+        securityAdvisories: [
+          { id: 'GHSA-2', severity: 'Medium', summary: 'Issue', fixedInVersion: '1.0.1' },
+        ],
+        usageLocations: [],
+      }),
+      makePkg({
+        name: 'vuln-transitive',
+        isDirect: false,
+        riskLevel: 'Low',
+        riskScore: 5,
+        semVerJump: 'Patch',
+        securityAdvisories: [
+          { id: 'GHSA-3', severity: 'Medium', summary: 'Issue', fixedInVersion: '1.0.1' },
+        ],
+        usageLocations: [],
+      }),
+      makePkg({
+        name: 'clean-minor',
+        isDirect: true,
+        riskLevel: 'Medium',
+        riskScore: 30,
+        semVerJump: 'Minor',
+        securityAdvisories: [],
+        usageLocations: [],
+      }),
+    ];
+
+    const { rerender } = render(
+      <DashboardHarness packages={reachPackages} usageScanAvailable={true} />,
+    );
+
+    const rows = screen.getAllByRole('row').slice(1);
+    const importedRow = rows.find((r) => r.getAttribute('data-package-id') === 'npm:vuln-imported@1.0.0')!;
+    const unusedRow = rows.find((r) => r.getAttribute('data-package-id') === 'npm:vuln-unused@1.0.0')!;
+    const transRow = rows.find((r) => r.getAttribute('data-package-id') === 'npm:vuln-transitive@1.0.0')!;
+    const cleanRow = rows.find((r) => r.getAttribute('data-package-id') === 'npm:clean-minor@1.0.0')!;
+
+    expect(within(importedRow).getByText('Imported in repo')).toBeInTheDocument();
+    expect(within(importedRow).getByText('1 file')).toBeInTheDocument();
+
+    const noImportsBadge = within(unusedRow).getByText('No direct imports found');
+    expect(noImportsBadge).toBeInTheDocument();
+    expect(noImportsBadge).toHaveAttribute('title', expect.stringMatching(/transitive/i));
+
+    expect(within(transRow).queryByText('No direct imports found')).not.toBeInTheDocument();
+    expect(within(cleanRow).queryByText('No direct imports found')).not.toBeInTheDocument();
+
+    // Filter with Used in code chip and combine with Has CVEs
+    const usedChip = screen.getByRole('button', { name: 'Used in code' });
+    await user.click(usedChip);
+    expect(usedChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('vuln-imported')).toBeInTheDocument();
+    expect(screen.queryByText('vuln-unused')).not.toBeInTheDocument();
+    expect(screen.queryByText('clean-minor')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove Used in code filter' }));
+    expect(screen.getByText('vuln-unused')).toBeInTheDocument();
+
+    // When usage scan is unavailable, "No direct imports found" must not render
+    rerender(<DashboardHarness packages={reachPackages} usageScanAvailable={false} />);
+    expect(screen.queryByText('No direct imports found')).not.toBeInTheDocument();
+    expect(screen.getByText('Imported in repo')).toBeInTheDocument();
   });
 });

@@ -66,6 +66,42 @@ public sealed class PrDescriptionGeneratorTests
         Assert.Contains("- [ ] Run `npm install`", pr.BodyMarkdown);
     }
 
+    [Fact]
+    public void Generate_IncludesImportedInRepoTagOnAdvisoriesWhenUsageLocationsPresent()
+    {
+        var analysis = CreateAnalysis(Ecosystem.Npm, "node >=20");
+        var packages = new List<PackageAnalysisResult>
+        {
+            new(
+                Id: "npm:axios@0.27.2",
+                Name: "axios",
+                Ecosystem: Ecosystem.Npm,
+                CurrentVersion: "0.27.2",
+                LatestVersion: "0.27.3",
+                LatestCompatibleVersion: "0.27.3",
+                SemVerJump: SemVerJump.Patch,
+                IsDirect: true,
+                Scope: DependencyScope.Runtime,
+                DependencyChain: ["web-app", "axios"],
+                RiskLevel: RiskLevel.Low,
+                RiskScore: 20,
+                RiskFactors: [],
+                SecurityAdvisories:
+                [
+                    new SecurityAdvisory("GHSA-used-axios", AdvisorySeverity.High, "SSRF", FixedInVersion: "0.27.3")
+                ],
+                BreakingChanges: [],
+                UsageLocations:
+                [
+                    new UsageLocation("src/api.ts", 1, "import axios from 'axios';"),
+                    new UsageLocation("src/auth.ts", 3, "import axios from 'axios';")
+                ])
+        };
+
+        var pr = PrDescriptionGenerator.Generate(analysis, packages, isQuickWins: true);
+        Assert.Contains("· Imported in repo (2 files):", pr.BodyMarkdown);
+    }
+
     [Theory]
     [InlineData(Ecosystem.NuGet, "NuGet", "dotnet restore")]
     [InlineData(Ecosystem.Docker, "Docker", "docker build")]

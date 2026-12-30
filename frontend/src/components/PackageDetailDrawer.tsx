@@ -25,6 +25,8 @@ import {
   formatPublishedDate,
   getEpssBadgeStyle,
   getScorecardBadgeStyle,
+  getUsageFileCount,
+  getUsageReachabilityStatus,
   hasCompatibleSteppingStone,
   hasKevAdvisory,
   RISK_LEVEL_STYLES,
@@ -39,6 +41,7 @@ export interface PackageDetailDrawerProps {
   isUpdating?: boolean;
   onUpdatePackage?: (pkg: PackageAnalysisResult) => void | Promise<void>;
   primaryManifestFile?: string;
+  usageScanAvailable?: boolean;
 }
 
 const HTTP_URL_PATTERN = /^https?:\/\//i;
@@ -107,6 +110,7 @@ export function PackageDetailDrawer({
   isUpdating = false,
   onUpdatePackage,
   primaryManifestFile,
+  usageScanAvailable = false,
 }: PackageDetailDrawerProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -193,6 +197,12 @@ export function PackageDetailDrawer({
   const targetVersion = pkg.latestCompatibleVersion ?? pkg.latestVersion;
   const isUpdatable = pkg.semVerJump !== 'None' && pkg.currentVersion !== targetVersion;
   const manualUpgrade = getManualUpgradeCommand(pkg, primaryManifestFile);
+  const reachabilityStatus = getUsageReachabilityStatus(pkg, usageScanAvailable);
+  const usageFileCount = getUsageFileCount(pkg);
+  const isCveOnlyUsage =
+    pkg.securityAdvisories.length > 0 &&
+    pkg.semVerJump !== 'Major' &&
+    pkg.breakingChanges.length === 0;
   const health = pkg.health;
   const publishedDate = formatPublishedDate(health?.publishedAtUtc);
   const safeScorecardUrl = getSafeExternalUrl(health?.openSsfScorecardUrl ?? undefined);
@@ -808,7 +818,7 @@ export function PackageDetailDrawer({
 
           {/* Codebase Usage */}
           <section aria-labelledby={`${titleId}-usage`}>
-            <div className="mb-3 flex items-center gap-2">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
               <Code2 className="h-4 w-4 text-slate-600" aria-hidden="true" />
               <h3
                 id={`${titleId}-usage`}
@@ -819,27 +829,84 @@ export function PackageDetailDrawer({
               <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
                 {pkg.usageLocations.length}
               </span>
+              {reachabilityStatus === 'imported' && (
+                <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                  Imported in repo
+                </span>
+              )}
+              {reachabilityStatus === 'no-direct-imports' && (
+                <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-400/25">
+                  No direct imports found
+                </span>
+              )}
             </div>
 
-            {pkg.usageLocations.length > 0 ? (
-              <ul className="space-y-2.5">
-                {pkg.usageLocations.map((location, index) => (
-                  <li
-                    key={`${location.filePath}:${location.lineNumber}-${index}`}
-                    className="overflow-hidden rounded-xl border border-slate-200 bg-white"
-                  >
-                    <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700">
-                      {location.filePath}:{location.lineNumber}
-                    </div>
-                    <pre className="overflow-x-auto bg-slate-950 px-3 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
-                      <code>{location.snippet}</code>
-                    </pre>
-                  </li>
-                ))}
-              </ul>
+            {reachabilityStatus === 'imported' ? (
+              <div className="space-y-2.5">
+                <div
+                  role="status"
+                  aria-label="Codebase reachability summary"
+                  className="flex items-start gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950"
+                >
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p>
+                      <span className="font-semibold">Imported in repo:</span>{' '}
+                      {pkg.usageLocations.length}{' '}
+                      {pkg.usageLocations.length === 1 ? 'match' : 'matches'} across{' '}
+                      {usageFileCount} {usageFileCount === 1 ? 'file' : 'files'}.
+                    </p>
+                    {isCveOnlyUsage && (
+                      <p className="text-indigo-900/80">
+                        Collected for CVE reachability triage. Does not add the +25 upgrade risk
+                        penalty reserved for Major or breaking upgrades.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <ul className="space-y-2.5">
+                  {pkg.usageLocations.map((location, index) => (
+                    <li
+                      key={`${location.filePath}:${location.lineNumber}-${index}`}
+                      className="overflow-hidden rounded-xl border border-slate-200 bg-white"
+                    >
+                      <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-medium text-slate-700">
+                        {location.filePath}:{location.lineNumber}
+                      </div>
+                      <pre className="overflow-x-auto bg-slate-950 px-3 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
+                        <code>{location.snippet}</code>
+                      </pre>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : reachabilityStatus === 'no-direct-imports' ? (
+              <div
+                role="status"
+                aria-label="No direct imports caveat"
+                className="flex items-start gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-4 py-3 text-sm text-slate-700"
+              >
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="font-medium text-slate-800">
+                    No direct imports found in scanned source files.
+                  </p>
+                  <p className="text-xs leading-relaxed text-slate-600">
+                    Static scanning does not guarantee the package is unreachable. Transitive
+                    dependencies, indirect calls, dynamic imports, reflection, dependency
+                    injection, or runtime plugins may still invoke it.
+                  </p>
+                </div>
+              </div>
+            ) : usageScanAvailable && !pkg.isDirect ? (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                Direct import scanning runs for direct npm and NuGet dependencies only. This
+                transitive package may still be reachable indirectly through parent dependencies.
+              </p>
             ) : (
               <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
-                No codebase usage locations captured. Provide a local repository path when scanning direct Major or breaking upgrades to inspect references.
+                No codebase usage locations captured. Provide a local repository path when scanning
+                direct Major, breaking, or vulnerable packages to inspect references.
               </p>
             )}
           </section>

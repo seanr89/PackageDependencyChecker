@@ -279,6 +279,83 @@ public sealed class LocalUsageScannerTests : IDisposable
         Assert.Equal(3, result.LocationsByPackage["npm:cap-pkg@1.0.0"].Count);
     }
 
+    [Fact]
+    public async Task ScanAsync_ScansVulnerableDirectPackagesAcrossAllSemVerJumps_AndSkipsTransitive()
+    {
+        WriteFile(
+            "src/app.ts",
+            """
+            import patchVuln from 'patch-vuln';
+            import minorVuln from 'minor-vuln';
+            import noneVuln from 'none-vuln';
+            import preVuln from 'pre-vuln';
+            import transVuln from 'trans-vuln';
+            import cleanMinor from 'clean-minor';
+            """);
+
+        WriteFile(
+            "src/Service.cs",
+            """
+            using VulnNuget.Client;
+            public class Service { }
+            """);
+
+        var targets = new[]
+        {
+            CreateTarget("npm:patch-vuln@1.0.0", "patch-vuln", Ecosystem.Npm, isDirect: true, SemVerJump.Patch, hasSecurityAdvisories: true),
+            CreateTarget("npm:minor-vuln@1.0.0", "minor-vuln", Ecosystem.Npm, isDirect: true, SemVerJump.Minor, hasSecurityAdvisories: true),
+            CreateTarget("npm:none-vuln@1.0.0", "none-vuln", Ecosystem.Npm, isDirect: true, SemVerJump.None, hasSecurityAdvisories: true),
+            CreateTarget("npm:pre-vuln@1.0.0", "pre-vuln", Ecosystem.Npm, isDirect: true, SemVerJump.Prerelease, hasSecurityAdvisories: true),
+            CreateTarget("npm:trans-vuln@1.0.0", "trans-vuln", Ecosystem.Npm, isDirect: false, SemVerJump.Patch, hasSecurityAdvisories: true),
+            CreateTarget("npm:clean-minor@1.0.0", "clean-minor", Ecosystem.Npm, isDirect: true, SemVerJump.Minor, hasSecurityAdvisories: false),
+            CreateTarget("nuget:vulnnuget.client@1.0.0", "VulnNuget.Client", Ecosystem.NuGet, isDirect: true, SemVerJump.Patch, hasSecurityAdvisories: true)
+        };
+
+        var scanner = CreateScanner();
+        var result = await scanner.ScanAsync(_tempRoot, targets);
+
+        Assert.Empty(result.Warnings);
+        Assert.Equal(5, result.LocationsByPackage.Count);
+        Assert.Single(result.LocationsByPackage["npm:patch-vuln@1.0.0"]);
+        Assert.Single(result.LocationsByPackage["npm:minor-vuln@1.0.0"]);
+        Assert.Single(result.LocationsByPackage["npm:none-vuln@1.0.0"]);
+        Assert.Single(result.LocationsByPackage["npm:pre-vuln@1.0.0"]);
+        Assert.Single(result.LocationsByPackage["nuget:vulnnuget.client@1.0.0"]);
+        Assert.False(result.LocationsByPackage.ContainsKey("npm:trans-vuln@1.0.0"));
+        Assert.False(result.LocationsByPackage.ContainsKey("npm:clean-minor@1.0.0"));
+    }
+
+    [Fact]
+    public async Task ScanAsync_EnforcesCapsAndGuardrailsForVulnerableOnlyTargets()
+    {
+        var lines = Enumerable.Range(1, 30)
+            .Select(i => $"import x{i} from 'vuln-big/mod-{i}';");
+        WriteFile("src/many.ts", string.Join('\n', lines));
+        WriteFile("src/large.ts", "import x from 'vuln-big';\n" + new string('/', 300));
+        WriteFile("node_modules/ignored/index.js", "require('vuln-big');");
+
+        for (var i = 0; i < 6; i++)
+        {
+            WriteFile($"src/extra-{i}.ts", "import x from 'vuln-big';");
+        }
+
+        var targets = new[]
+        {
+            CreateTarget("npm:vuln-big@1.0.0", "vuln-big", Ecosystem.Npm, isDirect: true, SemVerJump.Patch, hasSecurityAdvisories: true)
+        };
+
+        var capScanner = CreateScanner(new AnalyzerOptions { MaxUsageLocationsPerPackage = 20, MaxFileSizeBytes = 1024 * 1024 });
+        var capResult = await capScanner.ScanAsync(_tempRoot, targets);
+        Assert.Equal(20, capResult.LocationsByPackage["npm:vuln-big@1.0.0"].Count);
+        Assert.DoesNotContain(capResult.LocationsByPackage["npm:vuln-big@1.0.0"], h => h.FilePath.Contains("node_modules"));
+
+        var sizeAndCountScanner = CreateScanner(new AnalyzerOptions { MaxFilesToScan = 3, MaxFileSizeBytes = 150 });
+        var truncatedResult = await sizeAndCountScanner.ScanAsync(_tempRoot, targets);
+        var warning = Assert.Single(truncatedResult.Warnings);
+        Assert.Equal(WarningCode.UsageScanTruncated, warning.Code);
+        Assert.Equal(AnalysisStage.Usage, warning.Stage);
+    }
+
     private static LocalUsageScanner CreateScanner(AnalyzerOptions? options = null) =>
         new(Options.Create(options ?? new AnalyzerOptions()));
 
@@ -288,8 +365,9 @@ public sealed class LocalUsageScannerTests : IDisposable
         Ecosystem ecosystem,
         bool isDirect,
         SemVerJump jump,
-        IReadOnlyList<BreakingChangeItem>? breakingChanges = null) =>
-        new(key, name, ecosystem, isDirect, jump, breakingChanges ?? []);
+        IReadOnlyList<BreakingChangeItem>? breakingChanges = null,
+        bool hasSecurityAdvisories = false) =>
+        new(key, name, ecosystem, isDirect, jump, breakingChanges ?? [], hasSecurityAdvisories);
 
     private void WriteFile(string relativePath, string content)
     {

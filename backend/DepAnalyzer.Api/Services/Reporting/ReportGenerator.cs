@@ -112,6 +112,41 @@ public sealed class ReportGenerator : IReportGenerator
         package.RiskLevel == RiskLevel.Low &&
         package.SemVerJump != SemVerJump.None;
 
+    private static bool WasUsageScanRun(AnalysisResponse analysis) =>
+        !string.IsNullOrWhiteSpace(analysis.RepoPath) &&
+        !analysis.Warnings.Any(w => w.Code == WarningCode.UsageScanSkipped);
+
+    private static bool IsUsageScanEligible(PackageAnalysisResult pkg) =>
+        pkg.IsDirect &&
+        pkg.Ecosystem is Ecosystem.Npm or Ecosystem.NuGet &&
+        (pkg.SemVerJump == SemVerJump.Major ||
+         pkg.BreakingChanges.Count > 0 ||
+         pkg.SecurityAdvisories.Count > 0);
+
+    private static int GetUsageFileCount(PackageAnalysisResult pkg) =>
+        pkg.UsageLocations.Count == 0
+            ? 0
+            : pkg.UsageLocations
+                .Select(l => l.FilePath)
+                .Distinct(StringComparer.Ordinal)
+                .Count();
+
+    private static string FormatUsageSummaryText(PackageAnalysisResult pkg, bool usageScanRan)
+    {
+        if (pkg.UsageLocations.Count > 0)
+        {
+            var fileCount = GetUsageFileCount(pkg);
+            return $"Imported in repo ({fileCount} {(fileCount == 1 ? "file" : "files")})";
+        }
+
+        if (usageScanRan && IsUsageScanEligible(pkg))
+        {
+            return "No direct imports found";
+        }
+
+        return "—";
+    }
+
     private static bool HasNotableHealthSignals(PackageHealth? health) =>
         health is not null &&
         (health.IsDeprecated ||
@@ -297,15 +332,25 @@ public sealed class ReportGenerator : IReportGenerator
         }
 
         // Quick Wins
+        var usageScanRan = WasUsageScanRun(analysis);
         var quickWins = SortPackages(filteredPackages.Where(IsQuickWin)).ToArray();
         if (quickWins.Length > 0)
         {
+            var showQuickWinUsage = usageScanRan || quickWins.Any(p => p.UsageLocations.Count > 0);
             sb.AppendLine("## Quick Wins");
             sb.AppendLine();
             sb.AppendLine("Low-risk, upgradeable packages with known security advisories:");
             sb.AppendLine();
-            sb.AppendLine("| Package | Upgrade | Compatible Target | Security Advisories |");
-            sb.AppendLine("| :--- | :--- | :--- | :--- |");
+            if (showQuickWinUsage)
+            {
+                sb.AppendLine("| Package | Upgrade | Compatible Target | Security Advisories | Code Usage |");
+                sb.AppendLine("| :--- | :--- | :--- | :--- | :--- |");
+            }
+            else
+            {
+                sb.AppendLine("| Package | Upgrade | Compatible Target | Security Advisories |");
+                sb.AppendLine("| :--- | :--- | :--- | :--- |");
+            }
             foreach (var pkg in quickWins)
             {
                 var compatible = !string.IsNullOrWhiteSpace(pkg.LatestCompatibleVersion) &&
@@ -329,7 +374,15 @@ public sealed class ReportGenerator : IReportGenerator
                     }
                     return $"{MdTableCell(a.Id)} ({string.Join(", ", extras)})";
                 }));
-                sb.AppendLine($"| `{MdTableCell(pkg.Name)}` | `{MdTableCell(pkg.CurrentVersion)}` → `{MdTableCell(pkg.LatestVersion)}` | {compatible} | {advisories} |");
+                if (showQuickWinUsage)
+                {
+                    var usageText = MdTableCell(FormatUsageSummaryText(pkg, usageScanRan));
+                    sb.AppendLine($"| `{MdTableCell(pkg.Name)}` | `{MdTableCell(pkg.CurrentVersion)}` → `{MdTableCell(pkg.LatestVersion)}` | {compatible} | {advisories} | {usageText} |");
+                }
+                else
+                {
+                    sb.AppendLine($"| `{MdTableCell(pkg.Name)}` | `{MdTableCell(pkg.CurrentVersion)}` → `{MdTableCell(pkg.LatestVersion)}` | {compatible} | {advisories} |");
+                }
             }
             sb.AppendLine();
         }
@@ -375,7 +428,7 @@ public sealed class ReportGenerator : IReportGenerator
 
                 foreach (var pkg in projPackages)
                 {
-                    AppendMarkdownPackage(sb, pkg);
+                    AppendMarkdownPackage(sb, pkg, usageScanRan);
                 }
             }
 
@@ -395,14 +448,14 @@ public sealed class ReportGenerator : IReportGenerator
 
             foreach (var pkg in group)
             {
-                AppendMarkdownPackage(sb, pkg);
+                AppendMarkdownPackage(sb, pkg, usageScanRan);
             }
         }
 
         return sb.ToString();
     }
 
-    private static void AppendMarkdownPackage(StringBuilder sb, PackageAnalysisResult pkg)
+    private static void AppendMarkdownPackage(StringBuilder sb, PackageAnalysisResult pkg, bool usageScanRan)
     {
         var versionText = pkg.SemVerJump == SemVerJump.None
             ? $"`{MdCode(pkg.CurrentVersion)}` (up to date)"
@@ -550,6 +603,9 @@ public sealed class ReportGenerator : IReportGenerator
 
         if (pkg.UsageLocations.Count > 0)
         {
+            var fileCount = GetUsageFileCount(pkg);
+            sb.AppendLine();
+            sb.AppendLine($"- **Codebase Usage:** Imported in repo ({fileCount} {(fileCount == 1 ? "file" : "files")}, {pkg.UsageLocations.Count} {(pkg.UsageLocations.Count == 1 ? "match" : "matches")})");
             sb.AppendLine();
             sb.AppendLine("**Usage Locations:**");
             foreach (var loc in pkg.UsageLocations)
@@ -560,6 +616,11 @@ public sealed class ReportGenerator : IReportGenerator
                 sb.AppendLine($"  {loc.Snippet}");
                 sb.AppendLine($"  {fence}");
             }
+        }
+        else if (usageScanRan && IsUsageScanEligible(pkg))
+        {
+            sb.AppendLine();
+            sb.AppendLine("- **Codebase Usage:** No direct imports found *(caveat: transitive dependencies, indirect calls, dynamic imports, or reflection may still invoke this package)*");
         }
 
         sb.AppendLine();
@@ -629,6 +690,7 @@ public sealed class ReportGenerator : IReportGenerator
         var ecosystemLabel = analysis.Projects is { Count: > 1 }
             ? string.Join(" / ", analysis.Projects.Select(p => FormatEcosystemLabel(p.Ecosystem)).Distinct(StringComparer.Ordinal))
             : FormatEcosystemLabel(analysis.Ecosystem);
+        var usageScanRan = WasUsageScanRun(analysis);
         var quickWins = SortPackages(filteredPackages.Where(IsQuickWin)).ToArray();
 
         sb.AppendLine("<!DOCTYPE html>");
@@ -713,7 +775,17 @@ public sealed class ReportGenerator : IReportGenerator
                     ? $" <span class=\"muted\">(compatible: <code>{H(pkg.LatestCompatibleVersion)}</code>)</span>"
                     : string.Empty;
                 var cveIds = string.Join(", ", pkg.SecurityAdvisories.Select(a => $"<code>{H(a.Id)}</code> ({H(a.Severity.ToString())})"));
-                sb.AppendLine($"        <li><strong>{H(pkg.Name)}</strong>: <code>{H(pkg.CurrentVersion)}</code> &rarr; <code>{H(pkg.LatestVersion)}</code>{compatibleNote} &mdash; {cveIds}</li>");
+                var usageBadge = string.Empty;
+                if (pkg.UsageLocations.Count > 0)
+                {
+                    var fileCount = GetUsageFileCount(pkg);
+                    usageBadge = $" <span class=\"tag tag-usage-found\">Imported in repo ({fileCount} {(fileCount == 1 ? "file" : "files")})</span>";
+                }
+                else if (usageScanRan && IsUsageScanEligible(pkg))
+                {
+                    usageBadge = " <span class=\"tag tag-usage-none\">No direct imports found</span>";
+                }
+                sb.AppendLine($"        <li><strong>{H(pkg.Name)}</strong>: <code>{H(pkg.CurrentVersion)}</code> &rarr; <code>{H(pkg.LatestVersion)}</code>{compatibleNote} &mdash; {cveIds}{usageBadge}</li>");
             }
             sb.AppendLine("      </ul>");
             sb.AppendLine("    </section>");
@@ -758,7 +830,7 @@ public sealed class ReportGenerator : IReportGenerator
                 sb.AppendLine($"      <h2>{H(proj.ProjectName)} <span class=\"tag\">{H(FormatEcosystemLabel(proj.Ecosystem))}</span> <code style=\"font-size:12px;\">{H(proj.PrimaryManifestFile)}</code> ({projGroup.Length})</h2>");
                 foreach (var pkg in projGroup)
                 {
-                    AppendHtmlPackage(sb, pkg);
+                    AppendHtmlPackage(sb, pkg, usageScanRan);
                 }
                 sb.AppendLine("    </section>");
             }
@@ -777,7 +849,7 @@ public sealed class ReportGenerator : IReportGenerator
                 sb.AppendLine($"      <h2><span class=\"badge badge-{level.ToString().ToLowerInvariant()}\">{H(level.ToString())}</span> {H(level.ToString())} Risk Upgrades ({group.Length})</h2>");
                 foreach (var pkg in group)
                 {
-                    AppendHtmlPackage(sb, pkg);
+                    AppendHtmlPackage(sb, pkg, usageScanRan);
                 }
                 sb.AppendLine("    </section>");
             }
@@ -797,7 +869,7 @@ public sealed class ReportGenerator : IReportGenerator
         sb.AppendLine("      </div>");
     }
 
-    private static void AppendHtmlPackage(StringBuilder sb, PackageAnalysisResult pkg)
+    private static void AppendHtmlPackage(StringBuilder sb, PackageAnalysisResult pkg, bool usageScanRan)
     {
         var levelClass = pkg.RiskLevel.ToString().ToLowerInvariant();
         var versionHtml = pkg.SemVerJump == SemVerJump.None
@@ -832,6 +904,15 @@ public sealed class ReportGenerator : IReportGenerator
         if (pkg.BreakingChanges.Count > 0)
         {
             sb.AppendLine($"            <span class=\"tag tag-breaking\">{pkg.BreakingChanges.Count} breaking</span>");
+        }
+        if (pkg.UsageLocations.Count > 0)
+        {
+            var fileCount = GetUsageFileCount(pkg);
+            sb.AppendLine($"            <span class=\"tag tag-usage-found\">Imported in repo ({fileCount} {(fileCount == 1 ? "file" : "files")})</span>");
+        }
+        else if (usageScanRan && IsUsageScanEligible(pkg))
+        {
+            sb.AppendLine("            <span class=\"tag tag-usage-none\">No direct imports found</span>");
         }
         if (pkg.Health is { } summaryHealth)
         {
@@ -988,8 +1069,10 @@ public sealed class ReportGenerator : IReportGenerator
 
         if (pkg.UsageLocations.Count > 0)
         {
+            var fileCount = GetUsageFileCount(pkg);
             sb.AppendLine("          <div class=\"sub-block\">");
             sb.AppendLine("            <h3>Usage Locations</h3>");
+            sb.AppendLine($"            <p class=\"usage-status usage-found\"><strong>Imported in repo:</strong> {pkg.UsageLocations.Count} {(pkg.UsageLocations.Count == 1 ? "match" : "matches")} across {fileCount} {(fileCount == 1 ? "file" : "files")}.</p>");
             foreach (var loc in pkg.UsageLocations)
             {
                 sb.AppendLine("            <div class=\"usage-item\">");
@@ -997,6 +1080,13 @@ public sealed class ReportGenerator : IReportGenerator
                 sb.AppendLine($"              <pre><code>{H(loc.Snippet)}</code></pre>");
                 sb.AppendLine("            </div>");
             }
+            sb.AppendLine("          </div>");
+        }
+        else if (usageScanRan && IsUsageScanEligible(pkg))
+        {
+            sb.AppendLine("          <div class=\"sub-block\">");
+            sb.AppendLine("            <h3>Codebase Usage</h3>");
+            sb.AppendLine("            <p class=\"usage-status usage-none\"><strong>No direct imports found</strong> in scanned source files. <em>Caveat:</em> transitive dependencies, indirect calls, dynamic imports, reflection, or runtime plugins may still invoke this package.</p>");
             sb.AppendLine("          </div>");
         }
 
@@ -1174,6 +1264,8 @@ public sealed class ReportGenerator : IReportGenerator
         .tag-archived { background: #e2e8f0; color: #334155; font-weight: 600; }
         .tag-stale { background: var(--medium-bg); color: var(--medium); font-weight: 600; }
         .tag-scorecard { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+        .tag-usage-found { background: #eef2ff; color: #3730a3; font-weight: 600; }
+        .tag-usage-none { background: var(--code-bg); color: var(--muted); }
         .badge {
           display: inline-block;
           font-size: 0.72rem;
@@ -1204,6 +1296,14 @@ public sealed class ReportGenerator : IReportGenerator
         .symbol { margin-right: 0.25rem; }
         .usage-item { margin-top: 0.5rem; }
         .usage-path { font-size: 0.82rem; color: var(--muted); }
+        .usage-status {
+          margin: 0.25rem 0 0.5rem;
+          padding: 0.45rem 0.7rem;
+          border-radius: 6px;
+          font-size: 0.85rem;
+        }
+        .usage-found { background: #eef2ff; color: #312e81; border: 1px solid #c7d2fe; }
+        .usage-none { background: var(--code-bg); color: var(--muted); border: 1px dashed #cbd5e1; }
         .muted { color: var(--muted); }
         .empty-state {
           background: var(--surface);

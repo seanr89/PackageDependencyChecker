@@ -538,6 +538,7 @@ public sealed class AnalysisJobRunner : BackgroundService
         var usageByResultId = new Dictionary<string, IReadOnlyList<UsageLocation>>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(request.RepoPath))
         {
+            var eligibleUsageResultIds = new HashSet<string>(StringComparer.Ordinal);
             var dedupUsageTargets = new Dictionary<string, UsageScanTarget>(StringComparer.Ordinal);
             foreach (var entry in scopedDependencies)
             {
@@ -551,13 +552,38 @@ public sealed class AnalysisJobRunner : BackgroundService
                 var breakingChanges = changelogResult.ResultsByPackage.TryGetValue(clKey, out var cl)
                     ? cl.BreakingChanges
                     : [];
+                var advisories = advisoriesByResultId.TryGetValue(entry.ResultId, out var foundAdvisories)
+                    ? foundAdvisories
+                    : [];
+                var hasSecurityAdvisories = advisories.Count > 0;
 
-                if (jump != SemVerJump.Major && breakingChanges.Count == 0)
+                if (jump != SemVerJump.Major && breakingChanges.Count == 0 && !hasSecurityAdvisories)
                 {
                     continue;
                 }
 
-                if (!dedupUsageTargets.ContainsKey(entry.HealthKey))
+                eligibleUsageResultIds.Add(entry.ResultId);
+
+                if (dedupUsageTargets.TryGetValue(entry.HealthKey, out var existingTarget))
+                {
+                    var mergedJump = existingTarget.SemVerJump == SemVerJump.Major || jump == SemVerJump.Major
+                        ? SemVerJump.Major
+                        : existingTarget.SemVerJump;
+                    IReadOnlyList<BreakingChangeItem> mergedBreakingChanges =
+                        existingTarget.BreakingChanges.Count == 0
+                            ? breakingChanges
+                            : breakingChanges.Count == 0
+                                ? existingTarget.BreakingChanges
+                                : existingTarget.BreakingChanges.Concat(breakingChanges).ToList();
+
+                    dedupUsageTargets[entry.HealthKey] = existingTarget with
+                    {
+                        SemVerJump = mergedJump,
+                        BreakingChanges = mergedBreakingChanges,
+                        HasSecurityAdvisories = existingTarget.HasSecurityAdvisories || hasSecurityAdvisories
+                    };
+                }
+                else
                 {
                     dedupUsageTargets[entry.HealthKey] = new UsageScanTarget(
                         PackageKey: entry.HealthKey,
@@ -565,7 +591,8 @@ public sealed class AnalysisJobRunner : BackgroundService
                         Ecosystem: entry.Dependency.Ecosystem,
                         IsDirect: true,
                         SemVerJump: jump,
-                        BreakingChanges: breakingChanges);
+                        BreakingChanges: breakingChanges,
+                        HasSecurityAdvisories: hasSecurityAdvisories);
                 }
             }
 
@@ -594,7 +621,7 @@ public sealed class AnalysisJobRunner : BackgroundService
                     82,
                     0,
                     0,
-                    "No direct major or breaking packages required usage scanning.");
+                    "No direct major, breaking, or vulnerable packages required usage scanning.");
             }
             else
             {
@@ -614,6 +641,7 @@ public sealed class AnalysisJobRunner : BackgroundService
                 foreach (var entry in scopedDependencies)
                 {
                     if (!entry.Dependency.IsDirect ||
+                        !eligibleUsageResultIds.Contains(entry.ResultId) ||
                         !usageResult.LocationsByPackage.TryGetValue(entry.HealthKey, out var allLocations) ||
                         allLocations.Count == 0)
                     {

@@ -72,7 +72,9 @@ public sealed class LocalUsageScanner : IUsageScanner
         foreach (var target in targets)
         {
             if (!target.IsDirect ||
-                (target.SemVerJump != SemVerJump.Major && target.BreakingChanges.Count == 0) ||
+                (target.SemVerJump != SemVerJump.Major &&
+                 target.BreakingChanges.Count == 0 &&
+                 !target.HasSecurityAdvisories) ||
                 string.IsNullOrWhiteSpace(target.Name) ||
                 !seenPackageKeys.Add(target.PackageKey))
             {

@@ -96,4 +96,18 @@ describe('generatePrDescription', () => {
     expect(pr.body).toContain("`fn'1`");
     expect(pr.body).toContain("`alt'pkg`");
   });
+
+  it('includes Imported in repo tag on advisories when usageLocations are present', () => {
+    const pr = generatePrDescription(baseAnalysis, [
+      {
+        ...samplePkg,
+        usageLocations: [
+          { filePath: 'src/a.ts', lineNumber: 1, snippet: "import qs from 'qs';" },
+          { filePath: 'src/b.ts', lineNumber: 2, snippet: "import qs from 'qs';" },
+        ],
+      },
+    ]);
+
+    expect(pr.body).toContain('· Imported in repo (2 files):');
+  });
 });
