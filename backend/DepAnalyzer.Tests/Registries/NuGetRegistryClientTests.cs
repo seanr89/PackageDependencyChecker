@@ -692,6 +692,68 @@ public sealed class NuGetRegistryClientTests
         Assert.Null(result.PublishedAtUtc);
     }
 
+    [Fact]
+    public async Task LookupAsync_ExtractsTargetVersionDependencies_ForMatchingTargetFramework()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.EndsWith("/v3-flatcontainer/sample.parent/index.json", StringComparison.Ordinal))
+            {
+                return Task.FromResult(CreateJsonResponse("""
+                    { "versions": ["1.0.0", "2.0.0"] }
+                    """));
+            }
+
+            if (url.EndsWith("/registration5-gz-semver2/sample.parent/index.json", StringComparison.Ordinal))
+            {
+                return Task.FromResult(CreateJsonResponse("""
+                    {
+                      "items": [
+                        {
+                          "lower": "1.0.0",
+                          "upper": "2.0.0",
+                          "items": [
+                            {
+                              "catalogEntry": {
+                                "version": "2.0.0",
+                                "listed": true,
+                                "dependencyGroups": [
+                                  {
+                                    "targetFramework": ".NETStandard2.0",
+                                    "dependencies": [
+                                      { "id": "Shared.Leaf", "range": "[1.0.0, )" }
+                                    ]
+                                  },
+                                  {
+                                    "targetFramework": "net8.0",
+                                    "dependencies": [
+                                      { "id": "Shared.Leaf", "range": "[2.5.0, )" }
+                                    ]
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        var client = CreateClient(handler);
+        var query = new RegistryLookupQuery("nuget:sample.parent@1.0.0", "Sample.Parent", Ecosystem.NuGet, "1.0.0", "net8.0");
+
+        var batch = await client.LookupAsync([query]);
+        var result = batch.Results[query.PackageKey];
+
+        Assert.NotNull(result.TargetVersionDependencies);
+        Assert.Equal("[2.5.0, )", result.TargetVersionDependencies["Shared.Leaf"]);
+    }
+
     private static NuGetRegistryClient CreateClient(
         HttpMessageHandler handler,
         int maxConcurrency = 8,

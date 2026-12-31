@@ -229,6 +229,7 @@ public sealed partial class DockerfileManifestParser : IManifestParser
                 ? $"stage-{stage.Index + 1}"
                 : stage.Alias;
 
+            IReadOnlyList<string> imageChain = [projectName, stageLabel, stage.ImageName];
             if (seenIds.Add(id))
             {
                 dependencies.Add(new ParsedDependency(
@@ -238,27 +239,52 @@ public sealed partial class DockerfileManifestParser : IManifestParser
                     CurrentVersion: currentVersion,
                     IsDirect: true,
                     Scope: DependencyScope.Runtime,
-                    DependencyChain: [projectName, stageLabel, stage.ImageName],
+                    DependencyChain: imageChain,
                     InitialAdvisories: stage.Advisories.Count > 0 ? stage.Advisories.ToList() : null,
-                    OsvEcosystemOverride: null));
+                    OsvEcosystemOverride: null,
+                    DependencyChains: [imageChain],
+                    TotalDependencyChainCount: 1));
             }
-            else if (stage.Advisories.Count > 0)
+            else
             {
-                // Merge advisories onto the existing entry if the exact same image@version appears in another stage
+                // Merge advisories and unique stage chains if the exact same image@version appears in another stage
                 var existingIdx = dependencies.FindIndex(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase));
                 if (existingIdx >= 0)
                 {
                     var existing = dependencies[existingIdx];
-                    var merged = new List<SecurityAdvisory>(existing.InitialAdvisories ?? []);
-                    foreach (var adv in stage.Advisories)
+                    var mergedAdvisories = existing.InitialAdvisories;
+                    if (stage.Advisories.Count > 0)
                     {
-                        if (!merged.Any(m => string.Equals(m.Id, adv.Id, StringComparison.OrdinalIgnoreCase)))
+                        var merged = new List<SecurityAdvisory>(existing.InitialAdvisories ?? []);
+                        foreach (var adv in stage.Advisories)
                         {
-                            merged.Add(adv);
+                            if (!merged.Any(m => string.Equals(m.Id, adv.Id, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                merged.Add(adv);
+                            }
+                        }
+
+                        mergedAdvisories = merged;
+                    }
+
+                    var existingChains = existing.DependencyChains?.ToList() ?? [existing.DependencyChain];
+                    var totalChainCount = existing.TotalDependencyChainCount ?? existingChains.Count;
+                    var imageChainKey = string.Join('\0', imageChain);
+                    if (!existingChains.Any(c => string.Equals(string.Join('\0', c), imageChainKey, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        totalChainCount++;
+                        if (existingChains.Count < 10)
+                        {
+                            existingChains.Add(imageChain);
                         }
                     }
 
-                    dependencies[existingIdx] = existing with { InitialAdvisories = merged };
+                    dependencies[existingIdx] = existing with
+                    {
+                        InitialAdvisories = mergedAdvisories,
+                        DependencyChains = existingChains,
+                        TotalDependencyChainCount = totalChainCount
+                    };
                 }
             }
 
@@ -266,8 +292,32 @@ public sealed partial class DockerfileManifestParser : IManifestParser
             foreach (var osPkg in stage.OsPackages)
             {
                 var osPkgId = $"docker:{osPkg.Name.ToLowerInvariant()}@{osPkg.Version}";
+                IReadOnlyList<string> osPkgChain = [projectName, stageLabel, stage.ImageName, osPkg.Name];
                 if (!seenIds.Add(osPkgId))
                 {
+                    var existingIdx = dependencies.FindIndex(d => string.Equals(d.Id, osPkgId, StringComparison.OrdinalIgnoreCase));
+                    if (existingIdx >= 0)
+                    {
+                        var existing = dependencies[existingIdx];
+                        var existingChains = existing.DependencyChains?.ToList() ?? [existing.DependencyChain];
+                        var totalChainCount = existing.TotalDependencyChainCount ?? existingChains.Count;
+                        var osChainKey = string.Join('\0', osPkgChain);
+                        if (!existingChains.Any(c => string.Equals(string.Join('\0', c), osChainKey, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            totalChainCount++;
+                            if (existingChains.Count < 10)
+                            {
+                                existingChains.Add(osPkgChain);
+                            }
+                        }
+
+                        dependencies[existingIdx] = existing with
+                        {
+                            DependencyChains = existingChains,
+                            TotalDependencyChainCount = totalChainCount
+                        };
+                    }
+
                     continue;
                 }
 
@@ -278,9 +328,11 @@ public sealed partial class DockerfileManifestParser : IManifestParser
                     CurrentVersion: osPkg.Version,
                     IsDirect: false,
                     Scope: DependencyScope.Runtime,
-                    DependencyChain: [projectName, stageLabel, stage.ImageName, osPkg.Name],
+                    DependencyChain: osPkgChain,
                     InitialAdvisories: null,
-                    OsvEcosystemOverride: osvEcosystem));
+                    OsvEcosystemOverride: osvEcosystem,
+                    DependencyChains: [osPkgChain],
+                    TotalDependencyChainCount: 1));
             }
         }
 

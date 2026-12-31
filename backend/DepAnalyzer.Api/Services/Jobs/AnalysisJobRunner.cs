@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using DepAnalyzer.Api.Models;
 using DepAnalyzer.Api.Services.Advisories;
 using DepAnalyzer.Api.Services.Changelogs;
+using DepAnalyzer.Api.Services.Graph;
 using DepAnalyzer.Api.Services.Health;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
@@ -732,8 +733,12 @@ public sealed class AnalysisJobRunner : BackgroundService
                 Health: healthByKey.GetValueOrDefault(entry.HealthKey),
                 ProjectName: isMultiProject ? entry.Context.ProjectName : null,
                 ManifestId: isMultiProject ? entry.Context.ManifestId : null,
-                ManifestFile: isMultiProject ? entry.Context.PrimaryManifestFile : null));
+                ManifestFile: isMultiProject ? entry.Context.PrimaryManifestFile : null,
+                DependencyChains: dep.DependencyChains,
+                TotalDependencyChainCount: dep.TotalDependencyChainCount));
         }
+
+        packageResults = DependencyGraphAnalyzer.AttachParentRecommendations(packageResults, registryByResultId);
 
         var sortedPackages = packageResults
             .OrderByDescending(p => p.RiskScore)

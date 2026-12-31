@@ -15,7 +15,9 @@ public sealed record ParsedDependency(
     DependencyScope Scope,
     IReadOnlyList<string> DependencyChain,
     IReadOnlyList<SecurityAdvisory>? InitialAdvisories = null,
-    string? OsvEcosystemOverride = null);
+    string? OsvEcosystemOverride = null,
+    IReadOnlyList<IReadOnlyList<string>>? DependencyChains = null,
+    int? TotalDependencyChainCount = null);
 
 public sealed record ParsedManifest(
     Ecosystem Ecosystem,

@@ -1149,6 +1149,102 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         }
     }
 
+    [Fact]
+    public async Task Upload_DiamondNpmLockfile_PopulatesMultipleChainsAndParentRecommendations()
+    {
+        const string diamondLockfile = """
+            {
+              "name": "diamond-web",
+              "lockfileVersion": 3,
+              "packages": {
+                "": {
+                  "name": "diamond-web",
+                  "dependencies": {
+                    "parent-a": "1.0.0",
+                    "parent-b": "1.0.0"
+                  }
+                },
+                "node_modules/parent-a": {
+                  "version": "1.0.0",
+                  "dependencies": { "shared-leaf": "1.0.0" }
+                },
+                "node_modules/parent-b": {
+                  "version": "1.0.0",
+                  "dependencies": { "shared-leaf": "1.0.0" }
+                },
+                "node_modules/shared-leaf": {
+                  "version": "1.0.0"
+                }
+              }
+            }
+            """;
+
+        using var factory = CreateFactoryWithFakes(
+            registryClient: new FakeRegistryClient(
+                Ecosystem.Npm,
+                queries => new RegistryBatchResult(
+                    queries.ToDictionary(
+                        q => q.PackageKey,
+                        q => q.Name switch
+                        {
+                            "parent-a" => new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: "2.0.0", LatestCompatibleVersion: "2.0.0",
+                                IsRuntimeCompatible: true,
+                                TargetVersionDependencies: new Dictionary<string, string>()),
+                            "parent-b" => new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: "1.5.0", LatestCompatibleVersion: "1.5.0",
+                                IsRuntimeCompatible: true,
+                                TargetVersionDependencies: new Dictionary<string, string> { ["shared-leaf"] = "^1.2.0" }),
+                            _ => new RegistryLookupResult(
+                                q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                LatestVersion: "2.0.0", LatestCompatibleVersion: "2.0.0",
+                                IsRuntimeCompatible: true)
+                        }),
+                    [])),
+            advisoryClient: new FakeAdvisoryClient(queries =>
+            {
+                var leaf = queries.First(q => q.Name == "shared-leaf");
+                return new AdvisoryLookupResult(
+                    new Dictionary<string, IReadOnlyList<SecurityAdvisory>>
+                    {
+                        [leaf.PackageKey] =
+                        [
+                            new SecurityAdvisory("GHSA-diamond-1", AdvisorySeverity.High, "SSRF", FixedInVersion: "1.2.0")
+                        ]
+                    },
+                    TotalCvesFixedByUpgrades: 1,
+                    Warnings: []);
+            }),
+            changelogAnalyzer: new FakeChangelogAnalyzer(_ => new ChangelogAnalysisResult(
+                new Dictionary<string, PackageChangelogResult>(), [])));
+
+        using var client = factory.CreateClient();
+        using var form = CreateMultipartForm(("package-lock.json", diamondLockfile));
+
+        using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+
+        var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+        await WaitForCompletionAsync(client, accepted.ResultUrl);
+
+        using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+        var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+
+        var leafResult = Assert.Single(analysis.Packages, p => p.Name == "shared-leaf");
+        Assert.Equal(2, leafResult.TotalDependencyChainCount);
+        Assert.NotNull(leafResult.DependencyChains);
+        Assert.Equal(2, leafResult.DependencyChains.Count);
+        Assert.NotNull(leafResult.ParentRecommendations);
+        Assert.Equal(2, leafResult.ParentRecommendations.Count);
+
+        Assert.Equal("parent-a", leafResult.ParentRecommendations[0].ParentName);
+        Assert.Equal(ParentResolutionLikelihood.Eliminates, leafResult.ParentRecommendations[0].ResolutionLikelihood);
+        Assert.Equal("parent-b", leafResult.ParentRecommendations[1].ParentName);
+        Assert.Equal(ParentResolutionLikelihood.BumpsVersion, leafResult.ParentRecommendations[1].ResolutionLikelihood);
+    }
+
     private sealed class FakeAdvisoryEnrichmentClient(
         Func<IReadOnlyDictionary<string, IReadOnlyList<SecurityAdvisory>>, IReadOnlyDictionary<string, IReadOnlyList<string>>?, AdvisoryEnrichmentResult>? handler = null)
         : IAdvisoryEnrichmentClient

@@ -316,7 +316,8 @@ public sealed class NuGetRegistryClient : IRegistryClient
                 IsDeprecated: isDeprecated,
                 DeprecationMessage: deprecationMessage,
                 AlternatePackage: alternatePackage,
-                PublishedAtUtc: publishedAtUtc);
+                PublishedAtUtc: publishedAtUtc,
+                TargetVersionDependencies: SelectTargetDependencies(latestMeta, lowestTargetTfm));
         }
 
         if (IsVersionCompatibleWithTfm(latestMeta, lowestTargetTfm.Value))
@@ -334,10 +335,12 @@ public sealed class NuGetRegistryClient : IRegistryClient
                 IsDeprecated: isDeprecated,
                 DeprecationMessage: deprecationMessage,
                 AlternatePackage: alternatePackage,
-                PublishedAtUtc: publishedAtUtc);
+                PublishedAtUtc: publishedAtUtc,
+                TargetVersionDependencies: SelectTargetDependencies(latestMeta, lowestTargetTfm));
         }
 
         string? latestCompatibleVersion = null;
+        NuGetVersionMetadata? compatibleMeta = null;
         for (var i = candidates.Count - 2; i >= 0; i--)
         {
             var candidate = candidates[i];
@@ -355,6 +358,7 @@ public sealed class NuGetRegistryClient : IRegistryClient
             if (IsVersionCompatibleWithTfm(meta, lowestTargetTfm.Value))
             {
                 latestCompatibleVersion = candidate.OriginalString;
+                compatibleMeta = meta;
                 break;
             }
         }
@@ -372,7 +376,8 @@ public sealed class NuGetRegistryClient : IRegistryClient
             IsDeprecated: isDeprecated,
             DeprecationMessage: deprecationMessage,
             AlternatePackage: alternatePackage,
-            PublishedAtUtc: publishedAtUtc);
+            PublishedAtUtc: publishedAtUtc,
+            TargetVersionDependencies: SelectTargetDependencies(compatibleMeta ?? latestMeta, lowestTargetTfm));
     }
 
     private static bool IsVersionCompatibleWithTfm(NuGetVersionMetadata metadata, NuGetTfm targetTfm)
@@ -656,9 +661,11 @@ public sealed class NuGetRegistryClient : IRegistryClient
             var normalizedRepo = RegistryUrlNormalizer.NormalizeRepositoryUrl(rawRepoUrl);
 
             var targetFrameworks = new List<NuGetTfm>();
+            List<NuGetDependencyGroup>? dependencyGroups = null;
             if (entry.TryGetProperty("dependencyGroups", out var groupsEl) &&
                 groupsEl.ValueKind == JsonValueKind.Array)
             {
+                dependencyGroups = [];
                 foreach (var group in groupsEl.EnumerateArray())
                 {
                     if (group.ValueKind != JsonValueKind.Object)
@@ -671,17 +678,49 @@ public sealed class NuGetRegistryClient : IRegistryClient
                         ? tfmEl.GetString()
                         : null;
 
+                    NuGetTfm parsedGroupTfm;
                     if (string.IsNullOrWhiteSpace(rawTfm) ||
                         rawTfm.Equals("any", StringComparison.OrdinalIgnoreCase))
                     {
+                        parsedGroupTfm = NuGetTfm.Any;
                         targetFrameworks.Add(NuGetTfm.Any);
+                    }
+                    else if (NuGetTfm.TryParse(rawTfm, out var parsedTfm))
+                    {
+                        parsedGroupTfm = parsedTfm;
+                        targetFrameworks.Add(parsedTfm);
+                    }
+                    else
+                    {
                         continue;
                     }
 
-                    if (NuGetTfm.TryParse(rawTfm, out var parsedTfm))
+                    var groupDeps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    if (group.TryGetProperty("dependencies", out var depsEl) &&
+                        depsEl.ValueKind == JsonValueKind.Array)
                     {
-                        targetFrameworks.Add(parsedTfm);
+                        foreach (var dep in depsEl.EnumerateArray())
+                        {
+                            if (dep.ValueKind != JsonValueKind.Object)
+                            {
+                                continue;
+                            }
+
+                            var depId = dep.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                                ? idEl.GetString()?.Trim()
+                                : null;
+                            var depRange = dep.TryGetProperty("range", out var rangeEl) && rangeEl.ValueKind == JsonValueKind.String
+                                ? rangeEl.GetString()?.Trim()
+                                : null;
+
+                            if (!string.IsNullOrWhiteSpace(depId) && !string.IsNullOrWhiteSpace(depRange))
+                            {
+                                groupDeps[depId] = depRange;
+                            }
+                        }
                     }
+
+                    dependencyGroups.Add(new NuGetDependencyGroup(parsedGroupTfm, groupDeps));
                 }
             }
 
@@ -761,7 +800,8 @@ public sealed class NuGetRegistryClient : IRegistryClient
                 isDeprecated,
                 deprecationMessage,
                 alternatePackage,
-                publishedAtUtc);
+                publishedAtUtc,
+                dependencyGroups);
         }
 
         return entries;
@@ -778,6 +818,53 @@ public sealed class NuGetRegistryClient : IRegistryClient
             IsRuntimeCompatible: true,
             LookupFailed: true);
 
+    private static IReadOnlyDictionary<string, string>? SelectTargetDependencies(
+        NuGetVersionMetadata? metadata,
+        NuGetTfm? lowestTargetTfm)
+    {
+        if (metadata?.DependencyGroups is null)
+        {
+            return null;
+        }
+
+        if (metadata.DependencyGroups.Count == 0)
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        NuGetDependencyGroup? best;
+        if (lowestTargetTfm is not null)
+        {
+            var target = lowestTargetTfm.Value;
+            best = metadata.DependencyGroups
+                .Where(g => target.IsCompatibleWith(g.TargetFramework))
+                .OrderByDescending(g => g.TargetFramework.Family == target.Family ? 2
+                    : g.TargetFramework.Family == NuGetTfmFamily.NetStandard ? 1
+                    : 0)
+                .ThenByDescending(g => g.TargetFramework.Version)
+                .FirstOrDefault();
+        }
+        else
+        {
+            best = metadata.DependencyGroups
+                .OrderByDescending(g => g.TargetFramework.Family switch
+                {
+                    NuGetTfmFamily.NetCoreApp => 3,
+                    NuGetTfmFamily.NetStandard => 2,
+                    NuGetTfmFamily.NetFramework => 1,
+                    _ => 0
+                })
+                .ThenByDescending(g => g.TargetFramework.Version)
+                .FirstOrDefault();
+        }
+
+        return best?.Dependencies;
+    }
+
+    private sealed record NuGetDependencyGroup(
+        NuGetTfm TargetFramework,
+        IReadOnlyDictionary<string, string> Dependencies);
+
     private sealed record NuGetVersionMetadata(
         RegistrySemVer Version,
         bool? Listed,
@@ -786,7 +873,8 @@ public sealed class NuGetRegistryClient : IRegistryClient
         bool IsDeprecated = false,
         string? DeprecationMessage = null,
         string? AlternatePackage = null,
-        DateTimeOffset? PublishedAtUtc = null);
+        DateTimeOffset? PublishedAtUtc = null,
+        IReadOnlyList<NuGetDependencyGroup>? DependencyGroups = null);
 
     private sealed record NuGetCatalogPage(
         string? PageUrl,

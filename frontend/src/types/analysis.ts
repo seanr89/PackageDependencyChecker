@@ -119,6 +119,28 @@ export interface AnalysisSummary {
   totalCvesFixedByUpgrades: number; // Deduplicated advisory IDs where current < fixedIn <= latest
 }
 
+export type ParentResolutionLikelihood =
+  | 'eliminates'
+  | 'bumps-version'
+  | 'unlikely'
+  | 'unknown';
+
+export interface ParentUpgradeRecommendation {
+  parentPackageId: string;
+  parentName: string;
+  parentCurrentVersion: string;
+  parentLatestVersion: string;
+  parentLatestCompatibleVersion?: string | null;
+  parentSemVerJump: SemVerJump;
+  parentRiskLevel: RiskLevel;
+  parentScope: DependencyScope;
+  isDirectChild: boolean;
+  resolutionLikelihood: ParentResolutionLikelihood;
+  targetDependencyRange?: string | null;
+  summary: string;
+  paths: string[][];
+}
+
 export interface PackageAnalysisResult {
   id: string; // Canonical key: "${ecosystem}:${name.toLowerCase()}@${currentVersion}"
   name: string;
@@ -130,6 +152,9 @@ export interface PackageAnalysisResult {
   isDirect: boolean;
   scope: DependencyScope;
   dependencyChain: string[]; // Shortest path when multiple chains exist for same name@version
+  dependencyChains?: string[][] | null;
+  totalDependencyChainCount?: number | null;
+  parentRecommendations?: ParentUpgradeRecommendation[] | null;
   riskLevel: RiskLevel;
   riskScore: number; // 0 for SemVerJump.None; [5, 100] clamped for upgradeable packages
   riskFactors: string[];

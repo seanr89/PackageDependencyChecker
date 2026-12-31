@@ -380,5 +380,61 @@ public class NuGetManifestParserTests
         Assert.Equal(["CycleApp", "PkgA"], byName["PkgA"].DependencyChain);
         Assert.Equal(["CycleApp", "PkgA", "PkgB"], byName["PkgB"].DependencyChain);
         Assert.Equal(DependencyScope.Runtime, byName["PkgB"].Scope);
+        Assert.Equal(1, byName["PkgA"].TotalDependencyChainCount);
+        Assert.Equal(1, byName["PkgB"].TotalDependencyChainCount);
+    }
+
+    [Fact]
+    public void Parse_PackagesLockJson_DiamondMultiParentGraph_CapturesAllUniqueChainsAndCapsAtTen()
+    {
+        var packageRefs = string.Join("\n", Enumerable.Range(1, 12).Select(i =>
+            $"<PackageReference Include=\"Parent{i:D2}\" Version=\"1.0.0\" />"));
+        var csproj = $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net8.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                {packageRefs}
+              </ItemGroup>
+            </Project>
+            """;
+
+        var lockParents = string.Join(",\n", Enumerable.Range(1, 12).Select(i =>
+            $$"""
+            "Parent{{i:D2}}": {
+              "type": "Direct",
+              "resolved": "1.0.0",
+              "dependencies": { "SharedLeaf": "1.0.0" }
+            }
+            """));
+
+        var lockJson = $$"""
+            {
+              "version": 1,
+              "dependencies": {
+                "net8.0": {
+                  {{lockParents}},
+                  "SharedLeaf": {
+                    "type": "Transitive",
+                    "resolved": "1.0.0"
+                  }
+                }
+              }
+            }
+            """;
+
+        var result = _parser.Parse([
+            new ManifestFileInput("DiamondApp.csproj", csproj),
+            new ManifestFileInput("packages.lock.json", lockJson)
+        ]);
+
+        var shared = Assert.Single(result.Dependencies, d => d.Name == "SharedLeaf");
+        Assert.False(shared.IsDirect);
+        Assert.Equal(12, shared.TotalDependencyChainCount);
+        Assert.NotNull(shared.DependencyChains);
+        Assert.Equal(10, shared.DependencyChains.Count);
+        Assert.Equal(["DiamondApp", "Parent01", "SharedLeaf"], shared.DependencyChain);
+        Assert.Equal(10, shared.DependencyChains.Select(c => c[1]).Distinct(StringComparer.OrdinalIgnoreCase).Count());
     }
 }

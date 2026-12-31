@@ -226,6 +226,7 @@ public sealed class NpmRegistryClient : IRegistryClient
 
                 string? enginesNode = null;
                 string? deprecated = null;
+                IReadOnlyDictionary<string, string>? dependencies = null;
                 if (prop.Value.ValueKind == JsonValueKind.Object)
                 {
                     if (prop.Value.TryGetProperty("engines", out var enginesEl) &&
@@ -245,9 +246,11 @@ public sealed class NpmRegistryClient : IRegistryClient
                             deprecated = depText;
                         }
                     }
+
+                    dependencies = ExtractVersionDependencies(prop.Value);
                 }
 
-                versions.Add(new NpmVersionMetadata(semVer, enginesNode, deprecated));
+                versions.Add(new NpmVersionMetadata(semVer, enginesNode, deprecated, dependencies));
             }
         }
 
@@ -305,23 +308,38 @@ public sealed class NpmRegistryClient : IRegistryClient
             : abbreviated.VersionPublishTimes;
 
         var fullDeprecatedByVersion = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var fullDependenciesByVersion = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var v in full.Versions)
         {
             if (!string.IsNullOrWhiteSpace(v.Deprecated))
             {
                 fullDeprecatedByVersion[v.Version.OriginalString] = v.Deprecated;
             }
+
+            if (v.Dependencies is not null)
+            {
+                fullDependenciesByVersion[v.Version.OriginalString] = v.Dependencies;
+            }
         }
 
         var mergedVersions = abbreviated.Versions;
-        if (fullDeprecatedByVersion.Count > 0)
+        if (fullDeprecatedByVersion.Count > 0 || fullDependenciesByVersion.Count > 0)
         {
             mergedVersions = abbreviated.Versions
                 .Select(v =>
-                    string.IsNullOrWhiteSpace(v.Deprecated) &&
-                    fullDeprecatedByVersion.TryGetValue(v.Version.OriginalString, out var fullDep)
-                        ? v with { Deprecated = fullDep }
-                        : v)
+                {
+                    var nextDep = string.IsNullOrWhiteSpace(v.Deprecated) &&
+                                  fullDeprecatedByVersion.TryGetValue(v.Version.OriginalString, out var fullDep)
+                        ? fullDep
+                        : v.Deprecated;
+                    var nextDeps = v.Dependencies is null &&
+                                   fullDependenciesByVersion.TryGetValue(v.Version.OriginalString, out var fullDeps)
+                        ? fullDeps
+                        : v.Dependencies;
+                    return ReferenceEquals(nextDep, v.Deprecated) && ReferenceEquals(nextDeps, v.Dependencies)
+                        ? v
+                        : v with { Deprecated = nextDep, Dependencies = nextDeps };
+                })
                 .ToList();
         }
 
@@ -440,7 +458,8 @@ public sealed class NpmRegistryClient : IRegistryClient
                 ReleaseNotesUrl: releaseNotesUrl,
                 IsDeprecated: isDeprecated,
                 DeprecationMessage: deprecationMessage,
-                PublishedAtUtc: publishedAtUtc);
+                PublishedAtUtc: publishedAtUtc,
+                TargetVersionDependencies: latestVersionMeta?.Dependencies);
         }
 
         var latestCompatible = latestVersionMeta is null
@@ -460,13 +479,16 @@ public sealed class NpmRegistryClient : IRegistryClient
                 ReleaseNotesUrl: releaseNotesUrl,
                 IsDeprecated: isDeprecated,
                 DeprecationMessage: deprecationMessage,
-                PublishedAtUtc: publishedAtUtc);
+                PublishedAtUtc: publishedAtUtc,
+                TargetVersionDependencies: latestVersionMeta?.Dependencies);
         }
 
         var latestParsed = latestVersionMeta?.Version;
         var highestCompatible = candidates
             .Where(v => latestParsed is null || v.Version.CompareTo(latestParsed.Value) <= 0)
             .LastOrDefault(v => NodeVersionRangeEvaluator.IsSatisfiedBy(v.EnginesNode, targetNodeVersion.Value));
+
+        var targetMeta = highestCompatible ?? latestVersionMeta;
 
         return new RegistryLookupResult(
             PackageKey: query.PackageKey,
@@ -480,7 +502,8 @@ public sealed class NpmRegistryClient : IRegistryClient
             ReleaseNotesUrl: releaseNotesUrl,
             IsDeprecated: isDeprecated,
             DeprecationMessage: deprecationMessage,
-            PublishedAtUtc: publishedAtUtc);
+            PublishedAtUtc: publishedAtUtc,
+            TargetVersionDependencies: targetMeta?.Dependencies);
     }
 
     private static NpmVersionMetadata? SelectLatestVersion(
@@ -530,10 +553,63 @@ public sealed class NpmRegistryClient : IRegistryClient
             IsRuntimeCompatible: true,
             LookupFailed: true);
 
+    private static IReadOnlyDictionary<string, string>? ExtractVersionDependencies(JsonElement versionObj)
+    {
+        var hasDeps = versionObj.TryGetProperty("dependencies", out var depsEl) &&
+                      depsEl.ValueKind == JsonValueKind.Object;
+        var hasOptionalDeps = versionObj.TryGetProperty("optionalDependencies", out var optDepsEl) &&
+                              optDepsEl.ValueKind == JsonValueKind.Object;
+
+        if (!hasDeps && !hasOptionalDeps)
+        {
+            var isCompleteEntry = versionObj.TryGetProperty("name", out _) ||
+                                  versionObj.TryGetProperty("version", out _) ||
+                                  versionObj.TryGetProperty("dist", out _);
+            return isCompleteEntry
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : null;
+        }
+
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (hasOptionalDeps)
+        {
+            foreach (var dep in optDepsEl.EnumerateObject())
+            {
+                if (!string.IsNullOrWhiteSpace(dep.Name) && dep.Value.ValueKind == JsonValueKind.String)
+                {
+                    var range = dep.Value.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(range))
+                    {
+                        result[dep.Name.Trim()] = range;
+                    }
+                }
+            }
+        }
+
+        if (hasDeps)
+        {
+            foreach (var dep in depsEl.EnumerateObject())
+            {
+                if (!string.IsNullOrWhiteSpace(dep.Name) && dep.Value.ValueKind == JsonValueKind.String)
+                {
+                    var range = dep.Value.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(range))
+                    {
+                        result[dep.Name.Trim()] = range;
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
     private sealed record NpmVersionMetadata(
         RegistrySemVer Version,
         string? EnginesNode,
-        string? Deprecated = null);
+        string? Deprecated = null,
+        IReadOnlyDictionary<string, string>? Dependencies = null);
 
     private sealed record NpmCachedPackage(
         string? DistTagLatest,

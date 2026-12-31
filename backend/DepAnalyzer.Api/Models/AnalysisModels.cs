@@ -122,6 +122,22 @@ public enum WarningCode
     EpssLookupFailed
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<ParentResolutionLikelihood>))]
+public enum ParentResolutionLikelihood
+{
+    [JsonStringEnumMemberName("eliminates")]
+    Eliminates,
+
+    [JsonStringEnumMemberName("bumps-version")]
+    BumpsVersion,
+
+    [JsonStringEnumMemberName("unlikely")]
+    Unlikely,
+
+    [JsonStringEnumMemberName("unknown")]
+    Unknown
+}
+
 public sealed record AnalysisWarning(
     WarningCode Code,
     AnalysisStage Stage,
@@ -177,7 +193,25 @@ public sealed record PackageAnalysisResult(
     PackageHealth? Health = null,
     string? ProjectName = null,
     string? ManifestId = null,
-    string? ManifestFile = null);
+    string? ManifestFile = null,
+    IReadOnlyList<IReadOnlyList<string>>? DependencyChains = null,
+    int? TotalDependencyChainCount = null,
+    IReadOnlyList<ParentUpgradeRecommendation>? ParentRecommendations = null);
+
+public sealed record ParentUpgradeRecommendation(
+    string ParentPackageId,
+    string ParentName,
+    string ParentCurrentVersion,
+    string ParentLatestVersion,
+    string? ParentLatestCompatibleVersion,
+    SemVerJump ParentSemVerJump,
+    RiskLevel ParentRiskLevel,
+    DependencyScope ParentScope,
+    bool IsDirectChild,
+    ParentResolutionLikelihood ResolutionLikelihood,
+    string? TargetDependencyRange,
+    string Summary,
+    IReadOnlyList<IReadOnlyList<string>> Paths);
 
 public sealed record PackageHealth(
     bool IsDeprecated = false,

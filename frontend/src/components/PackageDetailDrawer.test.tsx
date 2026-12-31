@@ -509,4 +509,115 @@ describe('PackageDetailDrawer', () => {
       screen.getByText(/direct import scanning runs for direct npm and NuGet dependencies only/i),
     ).toBeInTheDocument();
   });
+
+  it('renders interactive Why is this installed view with parent recommendations, click-to-jump, and override fallback', async () => {
+    const user = userEvent.setup();
+    const onSelectPackage = vi.fn();
+
+    const parentA = makePackage({
+      id: 'npm:parent-a@1.0.0',
+      name: 'parent-a',
+      currentVersion: '1.0.0',
+      latestVersion: '2.0.0',
+      latestCompatibleVersion: '2.0.0',
+      isDirect: true,
+      riskLevel: 'Low',
+      riskScore: 15,
+      dependencyChain: ['parent-a'],
+      dependencyChains: [['parent-a']],
+      totalDependencyChainCount: 1,
+    });
+
+    const parentB = makePackage({
+      id: 'npm:parent-b@1.0.0',
+      name: 'parent-b',
+      currentVersion: '1.0.0',
+      latestVersion: '1.0.0',
+      latestCompatibleVersion: '1.0.0',
+      semVerJump: 'None',
+      isDirect: true,
+      riskLevel: 'Low',
+      riskScore: 0,
+      dependencyChain: ['parent-b'],
+      dependencyChains: [['parent-b']],
+      totalDependencyChainCount: 1,
+    });
+
+    const leaf = makePackage({
+      id: 'npm:shared-leaf@1.0.0',
+      name: 'shared-leaf',
+      currentVersion: '1.0.0',
+      latestVersion: '1.5.0',
+      latestCompatibleVersion: '1.5.0',
+      semVerJump: 'Minor',
+      isDirect: false,
+      dependencyChain: ['parent-a', 'shared-leaf'],
+      dependencyChains: [
+        ['parent-a', 'shared-leaf'],
+        ['parent-b', 'mid', 'shared-leaf'],
+      ],
+      totalDependencyChainCount: 4,
+      parentRecommendations: [
+        {
+          parentPackageId: parentA.id,
+          parentName: 'parent-a',
+          parentCurrentVersion: '1.0.0',
+          parentLatestVersion: '2.0.0',
+          parentLatestCompatibleVersion: '2.0.0',
+          parentSemVerJump: 'Major',
+          parentRiskLevel: 'Low',
+          parentScope: 'runtime',
+          isDirectChild: true,
+          resolutionLikelihood: 'bumps-version',
+          targetDependencyRange: '^1.5.0',
+          summary: 'Upgrading parent-a to 2.0.0 bumps shared-leaf past 1.0.0.',
+          paths: [['parent-a', 'shared-leaf']],
+        },
+        {
+          parentPackageId: parentB.id,
+          parentName: 'parent-b',
+          parentCurrentVersion: '1.0.0',
+          parentLatestVersion: '1.0.0',
+          parentLatestCompatibleVersion: '1.0.0',
+          parentSemVerJump: 'None',
+          parentRiskLevel: 'Low',
+          parentScope: 'dev',
+          isDirectChild: false,
+          resolutionLikelihood: 'unlikely',
+          summary: 'parent-b is already up to date.',
+          paths: [['parent-b', 'mid', 'shared-leaf']],
+        },
+      ],
+    });
+
+    render(
+      <PackageDetailDrawer
+        pkg={leaf}
+        onClose={vi.fn()}
+        allPackages={[parentA, parentB, leaf]}
+        onSelectPackage={onSelectPackage}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Why is this installed?' })).toBeInTheDocument();
+    expect(within(dialog).getByText(/2 direct parents · 2 paths/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Showing 2 of 4 paths/i)).toBeInTheDocument();
+    expect(within(dialog).getByText('Likely bumps version')).toBeInTheDocument();
+    expect(within(dialog).getByText('Override likely needed')).toBeInTheDocument();
+    expect(within(dialog).getByText('range: ^1.5.0')).toBeInTheDocument();
+
+    // Header manual upgrade recommends upgrading parent-a + shows override alternative
+    expect(within(dialog).getByText('Recommended: Upgrade direct parent')).toBeInTheDocument();
+    expect(within(dialog).getByTestId('manual-upgrade-command')).toHaveTextContent('npm install parent-a@2.0.0');
+    expect(within(dialog).getByTestId('manual-override-snippet')).toHaveTextContent('"overrides": { "shared-leaf": "1.5.0" }');
+
+    // Click parent-a jump button
+    await user.click(within(dialog).getByRole('button', { name: 'Jump to parent package parent-a' }));
+    expect(onSelectPackage).toHaveBeenCalledWith(parentA);
+
+    // Click parent-b jump button inside the path row
+    await user.click(within(dialog).getByRole('button', { name: 'Jump to parent-b' }));
+    expect(onSelectPackage).toHaveBeenCalledWith(parentB);
+  });
 });
