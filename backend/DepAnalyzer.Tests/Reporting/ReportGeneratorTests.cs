@@ -1041,4 +1041,57 @@ public sealed class ReportGeneratorTests : IClassFixture<WebApplicationFactory<P
         Assert.Equal(1, doc.RootElement.GetProperty("packages").GetArrayLength());
         Assert.Equal(1, doc.RootElement.GetProperty("projects").GetArrayLength());
     }
+
+    [Fact]
+    public void Generate_MultiPathAndParentRecommendations_RendersInMarkdownAndSafelyEncodesHtml()
+    {
+        const string xss = "<img src=x onerror=alert(1)>";
+        var baseFixture = CreateFullFixture();
+        var enriched = baseFixture with
+        {
+            Packages =
+            [
+                baseFixture.Packages[0] with
+                {
+                    IsDirect = false,
+                    DependencyChain = ["app", "parent-a", "leaf"],
+                    DependencyChains =
+                    [
+                        ["app", "parent-a", "leaf"],
+                        ["app", $"parent-{xss}", "leaf"]
+                    ],
+                    TotalDependencyChainCount = 5,
+                    ParentRecommendations =
+                    [
+                        new ParentUpgradeRecommendation(
+                            ParentPackageId: "npm:parent-a@1.0.0",
+                            ParentName: $"parent-a-{xss}",
+                            ParentCurrentVersion: "1.0.0",
+                            ParentLatestVersion: "2.0.0",
+                            ParentLatestCompatibleVersion: "2.0.0",
+                            ParentSemVerJump: SemVerJump.Major,
+                            ParentRiskLevel: RiskLevel.Low,
+                            ParentScope: DependencyScope.Runtime,
+                            IsDirectChild: true,
+                            ResolutionLikelihood: ParentResolutionLikelihood.BumpsVersion,
+                            TargetDependencyRange: "^2.0.0",
+                            Summary: $"Upgrading bumps leaf {xss}.",
+                            Paths: [["app", "parent-a", "leaf"]])
+                    ]
+                }
+            ]
+        };
+
+        var md = Encoding.UTF8.GetString(_generator.Generate(enriched, ReportFormat.Markdown).Content);
+        Assert.Contains("Dependency Chains (showing 2 of 5)", md);
+        Assert.Contains("Why Is This Installed? (Direct Parents):", md);
+        Assert.Contains("Likely bumps version", md);
+
+        var html = Encoding.UTF8.GetString(_generator.Generate(enriched, ReportFormat.Html).Content);
+        Assert.Contains("Why Is This Installed?", html);
+        Assert.Contains("Showing 2 of 5 unique dependency paths.", html);
+        Assert.Contains("Likely bumps version", html);
+        Assert.DoesNotContain(xss, html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("&lt;img src=x onerror=alert(1)&gt;", html);
+    }
 }

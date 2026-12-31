@@ -651,6 +651,8 @@ export function App() {
               onUpdatePackage={(pkg) => handleUpdatePackages([pkg])}
               primaryManifestFile={selectedPackage?.manifestFile ?? analysis.primaryManifestFile}
               usageScanAvailable={usageScanAvailable}
+              allPackages={analysis.packages}
+              onSelectPackage={(target) => setSelectedPackageId(target.id)}
             />
           </div>
         )}

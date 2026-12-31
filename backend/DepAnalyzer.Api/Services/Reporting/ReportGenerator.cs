@@ -258,6 +258,14 @@ public sealed class ReportGenerator : IReportGenerator
         return string.IsNullOrWhiteSpace(uri.Host) ? null : uri.AbsoluteUri;
     }
 
+    private static string FormatLikelihoodLabel(ParentResolutionLikelihood likelihood) => likelihood switch
+    {
+        ParentResolutionLikelihood.Eliminates => "Likely eliminates",
+        ParentResolutionLikelihood.BumpsVersion => "Likely bumps version",
+        ParentResolutionLikelihood.Unlikely => "Override likely needed",
+        _ => "May resolve"
+    };
+
     private static string FormatEcosystemLabel(Ecosystem ecosystem) => ecosystem switch
     {
         Ecosystem.Npm => "npm",
@@ -482,7 +490,19 @@ public sealed class ReportGenerator : IReportGenerator
             sb.AppendLine($"- **Latest Compatible Version:** `{MdCode(pkg.LatestCompatibleVersion)}`");
         }
 
-        if (pkg.DependencyChain.Count > 0)
+        if (pkg.DependencyChains is { Count: > 1 })
+        {
+            var totalCount = pkg.TotalDependencyChainCount ?? pkg.DependencyChains.Count;
+            var countSuffix = totalCount > pkg.DependencyChains.Count
+                ? $" (showing {pkg.DependencyChains.Count} of {totalCount})"
+                : $" ({pkg.DependencyChains.Count})";
+            sb.AppendLine($"- **Dependency Chains{countSuffix}:**");
+            foreach (var chain in pkg.DependencyChains)
+            {
+                sb.AppendLine($"  - {string.Join(" → ", chain.Select(c => $"`{MdCode(c)}`"))}");
+            }
+        }
+        else if (pkg.DependencyChain.Count > 0)
         {
             sb.AppendLine($"- **Dependency Chain:** {string.Join(" → ", pkg.DependencyChain.Select(c => $"`{MdCode(c)}`"))}");
         }
@@ -544,6 +564,26 @@ public sealed class ReportGenerator : IReportGenerator
                     ? $" (Suggested replacement: `{MdCode(health.AlternatePackage)}`)"
                     : string.Empty;
                 sb.AppendLine($"- **Deprecation Notice:** {notice}{replacement}");
+            }
+        }
+
+        if (pkg.ParentRecommendations is { Count: > 0 })
+        {
+            sb.AppendLine();
+            sb.AppendLine("**Why Is This Installed? (Direct Parents):**");
+            foreach (var rec in pkg.ParentRecommendations)
+            {
+                var targetVersion = !string.IsNullOrWhiteSpace(rec.ParentLatestCompatibleVersion)
+                    ? rec.ParentLatestCompatibleVersion
+                    : rec.ParentLatestVersion;
+                var versionJump = rec.ParentSemVerJump == SemVerJump.None
+                    ? $"`{MdCode(rec.ParentCurrentVersion)}` (up to date)"
+                    : $"`{MdCode(rec.ParentCurrentVersion)}` → `{MdCode(targetVersion)}`";
+                var likelihoodLabel = FormatLikelihoodLabel(rec.ResolutionLikelihood);
+                var rangeNote = !string.IsNullOrWhiteSpace(rec.TargetDependencyRange)
+                    ? $" · range: `{MdCode(rec.TargetDependencyRange)}`"
+                    : string.Empty;
+                sb.AppendLine($"- **`{MdCode(rec.ParentName)}`** ({versionJump}, {likelihoodLabel}{rangeNote}): {MdInline(rec.Summary)}");
             }
         }
 
@@ -944,7 +984,15 @@ public sealed class ReportGenerator : IReportGenerator
         {
             sb.AppendLine($"            <span><strong>Latest Compatible:</strong> <code>{H(pkg.LatestCompatibleVersion)}</code></span>");
         }
-        if (pkg.DependencyChain.Count > 0)
+        if (pkg.DependencyChains is { Count: > 1 })
+        {
+            var totalCount = pkg.TotalDependencyChainCount ?? pkg.DependencyChains.Count;
+            var countSuffix = totalCount > pkg.DependencyChains.Count
+                ? $" (showing {pkg.DependencyChains.Count} of {totalCount})"
+                : $" ({pkg.DependencyChains.Count})";
+            sb.AppendLine($"            <span><strong>Chains{H(countSuffix)}:</strong> {pkg.DependencyChains.Count} paths</span>");
+        }
+        else if (pkg.DependencyChain.Count > 0)
         {
             var chain = string.Join(" &rarr; ", pkg.DependencyChain.Select(c => $"<code>{H(c)}</code>"));
             sb.AppendLine($"            <span><strong>Chain:</strong> {chain}</span>");
@@ -998,6 +1046,47 @@ public sealed class ReportGenerator : IReportGenerator
                 sb.AppendLine($"              <li><strong>OpenSSF Scorecard:</strong> {scoreHtml}</li>");
             }
             sb.AppendLine("            </ul>");
+            sb.AppendLine("          </div>");
+        }
+
+        if (pkg.ParentRecommendations is { Count: > 0 } || pkg.DependencyChains is { Count: > 1 })
+        {
+            sb.AppendLine("          <div class=\"sub-block\">");
+            sb.AppendLine("            <h3>Why Is This Installed?</h3>");
+            if (pkg.ParentRecommendations is { Count: > 0 })
+            {
+                sb.AppendLine("            <ul>");
+                foreach (var rec in pkg.ParentRecommendations)
+                {
+                    var targetVersion = !string.IsNullOrWhiteSpace(rec.ParentLatestCompatibleVersion)
+                        ? rec.ParentLatestCompatibleVersion
+                        : rec.ParentLatestVersion;
+                    var parentVersionHtml = rec.ParentSemVerJump == SemVerJump.None
+                        ? $"<code>{H(rec.ParentCurrentVersion)}</code> <span class=\"muted\">(up to date)</span>"
+                        : $"<code>{H(rec.ParentCurrentVersion)}</code> &rarr; <code>{H(targetVersion)}</code>";
+                    var likelihoodLabel = FormatLikelihoodLabel(rec.ResolutionLikelihood);
+                    var rangeHtml = !string.IsNullOrWhiteSpace(rec.TargetDependencyRange)
+                        ? $" <span class=\"tag\">{H(rec.TargetDependencyRange)}</span>"
+                        : string.Empty;
+                    sb.AppendLine($"              <li><strong><code>{H(rec.ParentName)}</code></strong> ({parentVersionHtml}) <span class=\"tag\">{H(likelihoodLabel)}</span>{rangeHtml} &mdash; {H(rec.Summary)}</li>");
+                }
+                sb.AppendLine("            </ul>");
+            }
+            if (pkg.DependencyChains is { Count: > 1 })
+            {
+                var totalCount = pkg.TotalDependencyChainCount ?? pkg.DependencyChains.Count;
+                if (totalCount > pkg.DependencyChains.Count)
+                {
+                    sb.AppendLine($"            <p class=\"muted\">Showing {pkg.DependencyChains.Count} of {totalCount} unique dependency paths.</p>");
+                }
+                sb.AppendLine("            <ul>");
+                foreach (var chain in pkg.DependencyChains)
+                {
+                    var chainHtml = string.Join(" &rarr; ", chain.Select(c => $"<code>{H(c)}</code>"));
+                    sb.AppendLine($"              <li>{chainHtml}</li>");
+                }
+                sb.AppendLine("            </ul>");
+            }
             sb.AppendLine("          </div>");
         }
 

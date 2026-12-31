@@ -17,7 +17,10 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import type { PackageAnalysisResult } from '../types/analysis';
+import type {
+  PackageAnalysisResult,
+  ParentResolutionLikelihood,
+} from '../types/analysis';
 import {
   ADVISORY_SEVERITY_STYLES,
   formatEpssPercent,
@@ -42,7 +45,31 @@ export interface PackageDetailDrawerProps {
   onUpdatePackage?: (pkg: PackageAnalysisResult) => void | Promise<void>;
   primaryManifestFile?: string;
   usageScanAvailable?: boolean;
+  allPackages?: PackageAnalysisResult[];
+  onSelectPackage?: (pkg: PackageAnalysisResult) => void;
 }
+
+const LIKELIHOOD_STYLES: Record<
+  ParentResolutionLikelihood,
+  { label: string; badge: string }
+> = {
+  eliminates: {
+    label: 'Likely eliminates',
+    badge: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+  },
+  'bumps-version': {
+    label: 'Likely bumps version',
+    badge: 'bg-blue-50 text-blue-700 ring-blue-600/20',
+  },
+  unknown: {
+    label: 'May resolve',
+    badge: 'bg-slate-100 text-slate-700 ring-slate-500/20',
+  },
+  unlikely: {
+    label: 'Override likely needed',
+    badge: 'bg-amber-50 text-amber-800 ring-amber-600/20',
+  },
+};
 
 const HTTP_URL_PATTERN = /^https?:\/\//i;
 
@@ -111,12 +138,16 @@ export function PackageDetailDrawer({
   onUpdatePackage,
   primaryManifestFile,
   usageScanAvailable = false,
+  allPackages,
+  onSelectPackage,
 }: PackageDetailDrawerProps) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const copyResetTimerRef = useRef<number | null>(null);
+  const overrideCopyResetTimerRef = useRef<number | null>(null);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
+  const [overrideCopyStatus, setOverrideCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -124,9 +155,14 @@ export function PackageDetailDrawer({
 
   useEffect(() => {
     setCopyStatus('idle');
+    setOverrideCopyStatus('idle');
     if (copyResetTimerRef.current !== null) {
       window.clearTimeout(copyResetTimerRef.current);
       copyResetTimerRef.current = null;
+    }
+    if (overrideCopyResetTimerRef.current !== null) {
+      window.clearTimeout(overrideCopyResetTimerRef.current);
+      overrideCopyResetTimerRef.current = null;
     }
   }, [pkg?.id]);
 
@@ -136,29 +172,45 @@ export function PackageDetailDrawer({
         window.clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
       }
+      if (overrideCopyResetTimerRef.current !== null) {
+        window.clearTimeout(overrideCopyResetTimerRef.current);
+        overrideCopyResetTimerRef.current = null;
+      }
     };
   }, []);
 
-  const handleCopyCommand = async (command: string) => {
-    if (copyResetTimerRef.current !== null) {
-      window.clearTimeout(copyResetTimerRef.current);
-      copyResetTimerRef.current = null;
+  const handleCopyText = async (
+    text: string,
+    setStatus: (status: 'idle' | 'copied' | 'error') => void,
+    timerRef: React.MutableRefObject<number | null>,
+  ) => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
     }
 
     try {
       if (!navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
-      await navigator.clipboard.writeText(command);
-      setCopyStatus('copied');
+      await navigator.clipboard.writeText(text);
+      setStatus('copied');
     } catch {
-      setCopyStatus('error');
+      setStatus('error');
     }
 
-    copyResetTimerRef.current = window.setTimeout(() => {
-      setCopyStatus('idle');
-      copyResetTimerRef.current = null;
+    timerRef.current = window.setTimeout(() => {
+      setStatus('idle');
+      timerRef.current = null;
     }, 2000);
+  };
+
+  const handleCopyCommand = async (command: string) => {
+    await handleCopyText(command, setCopyStatus, copyResetTimerRef);
+  };
+
+  const handleCopyOverride = async (snippet: string) => {
+    await handleCopyText(snippet, setOverrideCopyStatus, overrideCopyResetTimerRef);
   };
 
   useEffect(() => {
@@ -424,7 +476,21 @@ export function PackageDetailDrawer({
               )}
 
               {manualUpgrade && (
-                <div className="pt-1.5 space-y-1">
+                <div className="pt-1.5 space-y-1.5">
+                  {manualUpgrade.strategy === 'parent-upgrade' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                        Recommended: Upgrade direct parent
+                      </span>
+                    </div>
+                  )}
+                  {manualUpgrade.strategy === 'override' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                        Transitive override / pin
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs">
                     <Terminal
                       className="h-3.5 w-3.5 shrink-0 text-slate-400"
@@ -463,6 +529,56 @@ export function PackageDetailDrawer({
                   </div>
                   {manualUpgrade.note && (
                     <p className="text-xs text-slate-500">{manualUpgrade.note}</p>
+                  )}
+                  {(manualUpgrade.overrideSnippet || manualUpgrade.overrideCommand) && (
+                    <div className="space-y-1 pt-0.5">
+                      <p className="text-[11px] font-medium text-slate-600">
+                        {manualUpgrade.strategy === 'parent-upgrade'
+                          ? manualUpgrade.overrideSnippet
+                            ? 'Alternative: Pin via overrides'
+                            : 'Alternative: Pin via direct PackageReference'
+                          : 'package.json overrides snippet'}
+                      </p>
+                      <div className="flex items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50/80 px-2.5 py-1.5">
+                        <code
+                          data-testid="manual-override-snippet"
+                          className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-slate-700"
+                        >
+                          {manualUpgrade.overrideSnippet ?? manualUpgrade.overrideCommand}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyOverride(
+                              (manualUpgrade.overrideSnippet ?? manualUpgrade.overrideCommand)!,
+                            )
+                          }
+                          aria-label={
+                            overrideCopyStatus === 'copied'
+                              ? 'Copied override snippet'
+                              : 'Copy override snippet'
+                          }
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                        >
+                          {overrideCopyStatus === 'copied' ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                              <span className="text-emerald-700">Copied</span>
+                            </>
+                          ) : overrideCopyStatus === 'error' ? (
+                            <span className="text-rose-600">Copy failed</span>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      {manualUpgrade.overrideNote && (
+                        <p className="text-[11px] text-slate-500">{manualUpgrade.overrideNote}</p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -911,51 +1027,227 @@ export function PackageDetailDrawer({
             )}
           </section>
 
-          {/* Dependency Path */}
+          {/* Why is this installed? / Dependency Paths */}
           <section aria-labelledby={`${titleId}-chain`}>
-            <div className="mb-3 flex items-center gap-2">
-              <GitBranch className="h-4 w-4 text-slate-600" aria-hidden="true" />
-              <h3
-                id={`${titleId}-chain`}
-                className="text-sm font-semibold text-slate-900"
-              >
-                Dependency Path
-              </h3>
-            </div>
+            {(() => {
+              const parentRecs = pkg.parentRecommendations ?? [];
+              const allChains =
+                pkg.dependencyChains && pkg.dependencyChains.length > 0
+                  ? pkg.dependencyChains
+                  : pkg.dependencyChain.length > 0
+                    ? [pkg.dependencyChain]
+                    : [];
+              const totalChainCount = pkg.totalDependencyChainCount ?? allChains.length;
+              const isTruncated = totalChainCount > allChains.length;
 
-            {pkg.dependencyChain.length > 0 ? (
-              <nav
-                aria-label="Dependency path"
-                className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3"
-              >
-                {pkg.dependencyChain.map((node, index) => (
-                  <span
-                    key={`${node}-${index}`}
-                    className="inline-flex items-center gap-1.5"
-                  >
-                    {index > 0 && (
-                      <ChevronRight
-                        className="h-3.5 w-3.5 text-slate-400"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span
-                      className={`rounded-md px-2 py-0.5 font-mono text-xs ring-1 ring-inset ${
-                        index === pkg.dependencyChain.length - 1
-                          ? 'bg-blue-50 font-semibold text-blue-800 ring-blue-600/20'
-                          : 'bg-white text-slate-700 ring-slate-200'
-                      }`}
+              const findMatchingPackage = (
+                name: string,
+                explicitId?: string,
+              ): PackageAnalysisResult | undefined => {
+                if (!allPackages || allPackages.length === 0) {
+                  return undefined;
+                }
+                if (explicitId) {
+                  const byId = allPackages.find((p) => p.id === explicitId);
+                  if (byId) return byId;
+                }
+                const targetManifestId = pkg.manifestId ?? null;
+                const lower = name.toLowerCase();
+                return allPackages.find(
+                  (p) =>
+                    p.id !== pkg.id &&
+                    (p.manifestId ?? null) === targetManifestId &&
+                    p.name.toLowerCase() === lower,
+                );
+              };
+
+              const renderChainRow = (chain: string[], key: string) => (
+                <li
+                  key={key}
+                  className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                >
+                  {chain.map((node, nodeIdx) => {
+                    const isLeaf = nodeIdx === chain.length - 1;
+                    const match =
+                      !isLeaf && onSelectPackage ? findMatchingPackage(node) : undefined;
+                    return (
+                      <span
+                        key={`${node}-${nodeIdx}`}
+                        className="inline-flex items-center gap-1.5"
+                      >
+                        {nodeIdx > 0 && (
+                          <ChevronRight
+                            className="h-3.5 w-3.5 text-slate-400"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {match && onSelectPackage ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectPackage(match)}
+                            aria-label={`Jump to ${node}`}
+                            className="rounded-md bg-slate-50 px-2 py-0.5 font-mono text-xs text-blue-700 ring-1 ring-inset ring-slate-200 transition-colors hover:bg-blue-50 hover:ring-blue-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          >
+                            {node}
+                          </button>
+                        ) : (
+                          <span
+                            className={`rounded-md px-2 py-0.5 font-mono text-xs ring-1 ring-inset ${
+                              isLeaf
+                                ? 'bg-blue-50 font-semibold text-blue-800 ring-blue-600/20'
+                                : 'bg-white text-slate-700 ring-slate-200'
+                            }`}
+                          >
+                            {node}
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </li>
+              );
+
+              return (
+                <>
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
+                    <GitBranch className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                    <h3
+                      id={`${titleId}-chain`}
+                      className="text-sm font-semibold text-slate-900"
                     >
-                      {node}
-                    </span>
-                  </span>
-                ))}
-              </nav>
-            ) : (
-              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
-                No dependency chain path recorded for this package.
-              </p>
-            )}
+                      Why is this installed?
+                    </h3>
+                    {parentRecs.length > 0 && (
+                      <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+                        {parentRecs.length}{' '}
+                        {parentRecs.length === 1 ? 'direct parent' : 'direct parents'} ·{' '}
+                        {allChains.length} {allChains.length === 1 ? 'path' : 'paths'}
+                      </span>
+                    )}
+                    {parentRecs.length === 0 && allChains.length > 1 && (
+                      <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-600">
+                        {allChains.length} paths
+                      </span>
+                    )}
+                    {isTruncated && (
+                      <span className="text-xs text-slate-500">
+                        Showing {allChains.length} of {totalChainCount} paths
+                      </span>
+                    )}
+                  </div>
+
+                  {parentRecs.length > 0 ? (
+                    <nav aria-label="Dependency path" className="space-y-3">
+                      <ul className="space-y-3">
+                        {parentRecs.map((rec) => {
+                          const targetVersion =
+                            rec.parentLatestCompatibleVersion || rec.parentLatestVersion;
+                          const likelihoodStyle = LIKELIHOOD_STYLES[rec.resolutionLikelihood];
+                          const parentRiskStyle = RISK_LEVEL_STYLES[rec.parentRiskLevel];
+                          const parentMatch = findMatchingPackage(
+                            rec.parentName,
+                            rec.parentPackageId,
+                          );
+                          const hasParentUpgrade =
+                            rec.parentSemVerJump !== 'None' &&
+                            rec.parentCurrentVersion !== targetVersion;
+
+                          return (
+                            <li
+                              key={rec.parentPackageId}
+                              className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {parentMatch && onSelectPackage ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectPackage(parentMatch)}
+                                      aria-label={`Jump to parent package ${rec.parentName}`}
+                                      className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 font-mono text-sm font-semibold text-blue-700 shadow-2xs ring-1 ring-inset ring-slate-300 transition-colors hover:bg-blue-50 hover:ring-blue-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                                    >
+                                      {rec.parentName}
+                                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  ) : (
+                                    <span className="font-mono text-sm font-semibold text-slate-900">
+                                      {rec.parentName}
+                                    </span>
+                                  )}
+
+                                  <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-600">
+                                    <span>{rec.parentCurrentVersion}</span>
+                                    {hasParentUpgrade && (
+                                      <>
+                                        <ArrowRight
+                                          className="h-3 w-3 text-slate-400"
+                                          aria-hidden="true"
+                                        />
+                                        <span className="font-semibold text-slate-900">
+                                          {targetVersion}
+                                        </span>
+                                      </>
+                                    )}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${likelihoodStyle.badge}`}
+                                  >
+                                    {likelihoodStyle.label}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${parentRiskStyle.badge}`}
+                                  >
+                                    {rec.parentRiskLevel}
+                                  </span>
+                                  <span className="inline-flex items-center rounded-md bg-white px-1.5 py-0.5 text-[11px] font-medium capitalize text-slate-600 ring-1 ring-inset ring-slate-200">
+                                    {rec.parentScope}
+                                  </span>
+                                  {rec.targetDependencyRange && (
+                                    <span className="inline-flex items-center rounded-md bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700 ring-1 ring-inset ring-slate-200">
+                                      range: {rec.targetDependencyRange}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <p className="text-xs leading-relaxed text-slate-700">
+                                {rec.summary}
+                              </p>
+
+                              {rec.paths.length > 0 && (
+                                <ul className="space-y-1.5">
+                                  {rec.paths.map((chain, chainIdx) =>
+                                    renderChainRow(chain, `${rec.parentPackageId}-path-${chainIdx}`),
+                                  )}
+                                </ul>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </nav>
+                  ) : allChains.length > 0 ? (
+                    <nav
+                      aria-label="Dependency path"
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
+                    >
+                      <ul className="space-y-1.5">
+                        {allChains.map((chain, chainIdx) =>
+                          renderChainRow(chain, `chain-${chainIdx}`),
+                        )}
+                      </ul>
+                    </nav>
+                  ) : (
+                    <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-500">
+                      No dependency chain path recorded for this package.
+                    </p>
+                  )}
+                </>
+              );
+            })()}
           </section>
         </div>
       </div>

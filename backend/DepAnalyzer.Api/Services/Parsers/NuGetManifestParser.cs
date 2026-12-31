@@ -10,6 +10,9 @@ public sealed partial class NuGetManifestParser : IManifestParser
 {
     private const string CpmFileName = "Directory.Packages.props";
     private const string LockFileName = "packages.lock.json";
+    private const int MaxChainsPerPackage = 10;
+    private const int MaxChainDepth = 20;
+    private const int MaxExpansionsPerRoot = 10_000;
 
     private static readonly string[] TestPackagePrefixes =
     [
@@ -78,7 +81,7 @@ public sealed partial class NuGetManifestParser : IManifestParser
                     direct.Version,
                     isDirect: true,
                     direct.Scope,
-                    [projectName, direct.Name]);
+                    [[projectName, direct.Name]]);
             }
         }
 
@@ -86,14 +89,21 @@ public sealed partial class NuGetManifestParser : IManifestParser
             .OrderByDescending(d => d.IsDirect)
             .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(d => d.Version, StringComparer.OrdinalIgnoreCase)
-            .Select(d => new ParsedDependency(
-                Id: BuildCanonicalId(d.Name, d.Version),
-                Name: d.Name,
-                Ecosystem: Ecosystem.NuGet,
-                CurrentVersion: d.Version,
-                IsDirect: d.IsDirect,
-                Scope: d.Scope,
-                DependencyChain: d.Chain))
+            .Select(d =>
+            {
+                var (selectedChains, totalCount) = SelectTopChains(d.Chains, directParentIndex: 1);
+                var shortest = selectedChains.Count > 0 ? selectedChains[0] : [];
+                return new ParsedDependency(
+                    Id: BuildCanonicalId(d.Name, d.Version),
+                    Name: d.Name,
+                    Ecosystem: Ecosystem.NuGet,
+                    CurrentVersion: d.Version,
+                    IsDirect: d.IsDirect,
+                    Scope: d.Scope,
+                    DependencyChain: shortest,
+                    DependencyChains: selectedChains,
+                    TotalDependencyChainCount: totalCount);
+            })
             .ToList();
 
         return new ParsedManifest(
@@ -508,8 +518,8 @@ public sealed partial class NuGetManifestParser : IManifestParser
                 }
             }
 
-            // Compute shortest dependency chain from projectName using BFS from all direct roots.
-            var shortestChains = ComputeShortestChains(projectName, nodes, rootScopes.Keys);
+            // Compute multiple dependency chains from projectName using bounded per-root BFS.
+            var dependencyChains = ComputeDependencyChains(projectName, nodes, rootScopes.Keys);
             var propagatedScopes = PropagateScopes(nodes, rootScopes);
 
             foreach (var (nameLower, node) in nodes)
@@ -519,11 +529,12 @@ public sealed partial class NuGetManifestParser : IManifestParser
                     ? propagated
                     : ClassifyScope(node.Name, null);
 
-                var chain = shortestChains.TryGetValue(nameLower, out var computedChain)
-                    ? computedChain
-                    : [projectName, node.Name];
+                IReadOnlyList<IReadOnlyList<string>> chains =
+                    dependencyChains.TryGetValue(nameLower, out var computedChains) && computedChains.Count > 0
+                        ? computedChains
+                        : [[projectName, node.Name]];
 
-                AddOrMergeDependency(merged, node.Name, node.ResolvedVersion, isDirect, scope, chain);
+                AddOrMergeDependency(merged, node.Name, node.ResolvedVersion, isDirect, scope, chains);
             }
 
             // Keep any direct .csproj references that were not present in the lockfile.
@@ -540,7 +551,7 @@ public sealed partial class NuGetManifestParser : IManifestParser
                     direct.Version,
                     isDirect: true,
                     direct.Scope,
-                    [projectName, direct.Name]);
+                    [[projectName, direct.Name]]);
             }
         }
     }
@@ -563,7 +574,7 @@ public sealed partial class NuGetManifestParser : IManifestParser
                 direct.Version,
                 isDirect: true,
                 direct.Scope,
-                [projectName, direct.Name]);
+                [[projectName, direct.Name]]);
         }
     }
 
@@ -670,57 +681,106 @@ public sealed partial class NuGetManifestParser : IManifestParser
         return nodes;
     }
 
-    private static Dictionary<string, IReadOnlyList<string>> ComputeShortestChains(
+    private static Dictionary<string, List<IReadOnlyList<string>>> ComputeDependencyChains(
         string projectName,
         Dictionary<string, LockFileNode> nodes,
         IEnumerable<string> rootNames)
     {
-        var chains = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
-        var queue = new Queue<(string Key, List<string> Path)>();
+        var chains = new Dictionary<string, List<IReadOnlyList<string>>>(StringComparer.OrdinalIgnoreCase);
+        var chainKeys = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        void RecordChain(string targetName, IReadOnlyList<string> path)
+        {
+            if (!chains.TryGetValue(targetName, out var list))
+            {
+                list = [];
+                chains[targetName] = list;
+                chainKeys[targetName] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            if (chainKeys[targetName].Add(BuildChainKey(path)))
+            {
+                list.Add(path);
+            }
+        }
 
         foreach (var rootName in rootNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
         {
-            if (!nodes.TryGetValue(rootName, out var node))
+            if (!nodes.TryGetValue(rootName, out var rootNode))
             {
                 continue;
             }
 
-            if (chains.ContainsKey(node.Name))
-            {
-                continue;
-            }
+            IReadOnlyList<string> rootPath = [projectName, rootNode.Name];
+            RecordChain(rootNode.Name, rootPath);
 
-            var path = new List<string> { projectName, node.Name };
-            chains[node.Name] = path;
-            queue.Enqueue((node.Name, path));
-        }
-
-        while (queue.Count > 0)
-        {
-            var (currentKey, currentPath) = queue.Dequeue();
-            if (!nodes.TryGetValue(currentKey, out var currentNode))
+            var visitCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
             {
-                continue;
-            }
+                [rootNode.Name] = 1
+            };
+            var queue = new Queue<(string Key, IReadOnlyList<string> Path)>();
+            queue.Enqueue((rootNode.Name, rootPath));
 
-            foreach (var childName in currentNode.Children)
+            var expansions = 0;
+            while (queue.Count > 0 && expansions < MaxExpansionsPerRoot)
             {
-                if (!nodes.TryGetValue(childName, out var childNode))
+                var (currentKey, currentPath) = queue.Dequeue();
+                expansions++;
+
+                if (currentPath.Count >= MaxChainDepth + 1)
                 {
                     continue;
                 }
 
-                if (chains.ContainsKey(childNode.Name))
+                if (!nodes.TryGetValue(currentKey, out var currentNode))
                 {
                     continue;
                 }
 
-                var childPath = new List<string>(currentPath.Count + 1);
-                childPath.AddRange(currentPath);
-                childPath.Add(childNode.Name);
+                foreach (var childName in currentNode.Children)
+                {
+                    if (!nodes.TryGetValue(childName, out var childNode))
+                    {
+                        continue;
+                    }
 
-                chains[childNode.Name] = childPath;
-                queue.Enqueue((childNode.Name, childPath));
+                    // Avoid cycles (skip if child is already in the current path, starting after projectName).
+                    var isCycle = false;
+                    for (var i = 1; i < currentPath.Count; i++)
+                    {
+                        if (string.Equals(currentPath[i], childNode.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            isCycle = true;
+                            break;
+                        }
+                    }
+
+                    if (isCycle)
+                    {
+                        continue;
+                    }
+
+                    var childPath = new string[currentPath.Count + 1];
+                    for (var i = 0; i < currentPath.Count; i++)
+                    {
+                        childPath[i] = currentPath[i];
+                    }
+                    childPath[^1] = childNode.Name;
+
+                    RecordChain(childNode.Name, childPath);
+
+                    if (childPath.Length >= MaxChainDepth + 1)
+                    {
+                        continue;
+                    }
+
+                    var seenCount = visitCounts.GetValueOrDefault(childNode.Name);
+                    if (seenCount < MaxChainsPerPackage)
+                    {
+                        visitCounts[childNode.Name] = seenCount + 1;
+                        queue.Enqueue((childNode.Name, childPath));
+                    }
+                }
             }
         }
 
@@ -788,23 +848,92 @@ public sealed partial class NuGetManifestParser : IManifestParser
         string version,
         bool isDirect,
         DependencyScope scope,
-        IReadOnlyList<string> chain)
+        IEnumerable<IReadOnlyList<string>> chains)
     {
         var key = (name.ToLowerInvariant(), version);
-        if (merged.TryGetValue(key, out var existing))
+        if (!merged.TryGetValue(key, out var existing))
         {
-            existing.IsDirect = existing.IsDirect || isDirect;
-            existing.Scope = ElevateScope(existing.Scope, scope);
-            if (chain.Count < existing.Chain.Count)
-            {
-                existing.Chain = chain;
-            }
+            existing = new MutableDependency(name, version, isDirect, scope);
+            merged[key] = existing;
         }
         else
         {
-            merged[key] = new MutableDependency(name, version, isDirect, scope, chain);
+            existing.IsDirect = existing.IsDirect || isDirect;
+            existing.Scope = ElevateScope(existing.Scope, scope);
+        }
+
+        foreach (var chain in chains)
+        {
+            existing.AddChain(chain);
         }
     }
+
+    private static (IReadOnlyList<IReadOnlyList<string>> Chains, int TotalCount) SelectTopChains(
+        IReadOnlyList<IReadOnlyList<string>> uniqueChains,
+        int directParentIndex)
+    {
+        if (uniqueChains.Count == 0)
+        {
+            return ([], 0);
+        }
+
+        var totalCount = uniqueChains.Count;
+        var sorted = uniqueChains
+            .OrderBy(c => c.Count)
+            .ThenBy(c => c, ChainComparer.Instance)
+            .ToList();
+
+        if (sorted.Count <= MaxChainsPerPackage)
+        {
+            return (sorted, totalCount);
+        }
+
+        var selected = new List<IReadOnlyList<string>>(MaxChainsPerPackage);
+        var selectedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenDirectParents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var chain in sorted)
+        {
+            if (selected.Count >= MaxChainsPerPackage)
+            {
+                break;
+            }
+
+            var parent = chain.Count > directParentIndex ? chain[directParentIndex] : chain[0];
+            if (seenDirectParents.Add(parent))
+            {
+                selected.Add(chain);
+                selectedKeys.Add(BuildChainKey(chain));
+            }
+        }
+
+        if (selected.Count < MaxChainsPerPackage)
+        {
+            foreach (var chain in sorted)
+            {
+                if (selected.Count >= MaxChainsPerPackage)
+                {
+                    break;
+                }
+
+                if (selectedKeys.Add(BuildChainKey(chain)))
+                {
+                    selected.Add(chain);
+                }
+            }
+        }
+
+        selected.Sort((left, right) =>
+        {
+            var lenCmp = left.Count.CompareTo(right.Count);
+            return lenCmp != 0 ? lenCmp : ChainComparer.Instance.Compare(left, right);
+        });
+
+        return (selected, totalCount);
+    }
+
+    private static string BuildChainKey(IReadOnlyList<string> chain) =>
+        string.Join('\0', chain);
 
     private static string BuildCanonicalId(string name, string version) =>
         $"nuget:{name.ToLowerInvariant()}@{version}";
@@ -866,13 +995,43 @@ public sealed partial class NuGetManifestParser : IManifestParser
         string name,
         string version,
         bool isDirect,
-        DependencyScope scope,
-        IReadOnlyList<string> chain)
+        DependencyScope scope)
     {
+        private readonly HashSet<string> _chainKeys = new(StringComparer.OrdinalIgnoreCase);
+
         public string Name { get; } = name;
         public string Version { get; } = version;
         public bool IsDirect { get; set; } = isDirect;
         public DependencyScope Scope { get; set; } = scope;
-        public IReadOnlyList<string> Chain { get; set; } = chain;
+        public List<IReadOnlyList<string>> Chains { get; } = [];
+
+        public void AddChain(IReadOnlyList<string> chain)
+        {
+            if (chain.Count > 0 && _chainKeys.Add(BuildChainKey(chain)))
+            {
+                Chains.Add(chain);
+            }
+        }
+    }
+
+    private sealed class ChainComparer : IComparer<IReadOnlyList<string>>
+    {
+        public static readonly ChainComparer Instance = new();
+
+        public int Compare(IReadOnlyList<string>? x, IReadOnlyList<string>? y)
+        {
+            if (ReferenceEquals(x, y)) return 0;
+            if (x is null) return -1;
+            if (y is null) return 1;
+
+            var min = Math.Min(x.Count, y.Count);
+            for (var i = 0; i < min; i++)
+            {
+                var cmp = StringComparer.OrdinalIgnoreCase.Compare(x[i], y[i]);
+                if (cmp != 0) return cmp;
+            }
+
+            return x.Count.CompareTo(y.Count);
+        }
     }
 }

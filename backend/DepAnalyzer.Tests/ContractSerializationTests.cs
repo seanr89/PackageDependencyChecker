@@ -97,6 +97,14 @@ public sealed class ContractSerializationTests
             (WorkspaceKind.PnpmWorkspace, "pnpm-workspace"),
             (WorkspaceKind.YarnWorkspace, "yarn-workspace")
         });
+
+        AssertEnumValues(new (ParentResolutionLikelihood Value, string Literal)[]
+        {
+            (ParentResolutionLikelihood.Eliminates, "eliminates"),
+            (ParentResolutionLikelihood.BumpsVersion, "bumps-version"),
+            (ParentResolutionLikelihood.Unlikely, "unlikely"),
+            (ParentResolutionLikelihood.Unknown, "unknown")
+        });
     }
 
     [Fact]
@@ -172,7 +180,26 @@ public sealed class ContractSerializationTests
                         IsStale: true,
                         IsArchived: false,
                         OpenSsfScore: 7.4,
-                        OpenSsfScorecardUrl: "https://scorecard.dev/viewer/?uri=github.com/JamesNK/Newtonsoft.Json"))
+                        OpenSsfScorecardUrl: "https://scorecard.dev/viewer/?uri=github.com/JamesNK/Newtonsoft.Json"),
+                    DependencyChains: [["SampleApp", "Newtonsoft.Json"], ["SampleApp", "Wrapper", "Newtonsoft.Json"]],
+                    TotalDependencyChainCount: 3,
+                    ParentRecommendations:
+                    [
+                        new ParentUpgradeRecommendation(
+                            ParentPackageId: "nuget:wrapper@1.0.0",
+                            ParentName: "Wrapper",
+                            ParentCurrentVersion: "1.0.0",
+                            ParentLatestVersion: "2.0.0",
+                            ParentLatestCompatibleVersion: "2.0.0",
+                            ParentSemVerJump: SemVerJump.Major,
+                            ParentRiskLevel: RiskLevel.High,
+                            ParentScope: DependencyScope.Runtime,
+                            IsDirectChild: true,
+                            ResolutionLikelihood: ParentResolutionLikelihood.BumpsVersion,
+                            TargetDependencyRange: "[13.0.3, )",
+                            Summary: "Upgrading Wrapper bumps Newtonsoft.Json.",
+                            Paths: [["SampleApp", "Wrapper", "Newtonsoft.Json"]])
+                    ])
             ],
             Warnings:
             [
@@ -237,6 +264,11 @@ public sealed class ContractSerializationTests
         Assert.Equal(original.Packages[0].LatestCompatibleVersion, roundTripped.Packages[0].LatestCompatibleVersion);
         Assert.Equal(original.Packages[0].SecurityAdvisories[0], roundTripped.Packages[0].SecurityAdvisories[0]);
         Assert.Equal(original.Packages[0].Health, roundTripped.Packages[0].Health);
+        Assert.Equal(3, roundTripped.Packages[0].TotalDependencyChainCount);
+        Assert.Equal(2, roundTripped.Packages[0].DependencyChains!.Count);
+        var rec = Assert.Single(roundTripped.Packages[0].ParentRecommendations!);
+        Assert.Equal(ParentResolutionLikelihood.BumpsVersion, rec.ResolutionLikelihood);
+        Assert.Equal("[13.0.3, )", rec.TargetDependencyRange);
         Assert.Equal(original.Warnings[0], roundTripped.Warnings[0]);
     }
 

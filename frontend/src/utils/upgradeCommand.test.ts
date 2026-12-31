@@ -100,7 +100,122 @@ describe('getManualUpgradeCommand', () => {
     );
 
     expect(result?.command).toBe('npm install follow-redirects@1.15.9');
+    expect(result?.strategy).toBe('override');
+    expect(result?.overrideSnippet).toBe('"overrides": { "follow-redirects": "1.15.9" }');
     expect(result?.note).toMatch(/Transitive dependency/i);
+  });
+
+  it('recommends upgrading the best direct parent for transitive npm packages with override alternative', () => {
+    const result = getManualUpgradeCommand(
+      makePackage({
+        name: 'follow-redirects',
+        isDirect: false,
+        latestVersion: '1.15.9',
+        parentRecommendations: [
+          {
+            parentPackageId: 'npm:axios@0.27.2',
+            parentName: 'axios',
+            parentCurrentVersion: '0.27.2',
+            parentLatestVersion: '1.7.9',
+            parentLatestCompatibleVersion: '1.7.9',
+            parentSemVerJump: 'Major',
+            parentRiskLevel: 'Medium',
+            parentScope: 'runtime',
+            isDirectChild: true,
+            resolutionLikelihood: 'bumps-version',
+            targetDependencyRange: '^1.15.6',
+            summary: 'Upgrading axios bumps follow-redirects.',
+            paths: [['axios', 'follow-redirects']],
+          },
+          {
+            parentPackageId: 'npm:old-client@1.0.0',
+            parentName: 'old-client',
+            parentCurrentVersion: '1.0.0',
+            parentLatestVersion: '1.0.0',
+            parentSemVerJump: 'None',
+            parentRiskLevel: 'Low',
+            parentScope: 'runtime',
+            isDirectChild: true,
+            resolutionLikelihood: 'unlikely',
+            summary: 'Already up to date.',
+            paths: [['old-client', 'follow-redirects']],
+          },
+        ],
+      }),
+    );
+
+    expect(result?.strategy).toBe('parent-upgrade');
+    expect(result?.command).toBe('npm install axios@1.7.9');
+    expect(result?.recommendedParentName).toBe('axios');
+    expect(result?.recommendedParentVersion).toBe('1.7.9');
+    expect(result?.overrideSnippet).toBe('"overrides": { "follow-redirects": "1.15.9" }');
+    expect(result?.note).toMatch(/1 other direct parent also pulls in this package/i);
+  });
+
+  it('falls back to override strategy for transitive npm packages when all parents are unlikely', () => {
+    const result = getManualUpgradeCommand(
+      makePackage({
+        name: 'mini-dep',
+        isDirect: false,
+        latestVersion: '2.0.0',
+        parentRecommendations: [
+          {
+            parentPackageId: 'npm:pinned-parent@1.0.0',
+            parentName: 'pinned-parent',
+            parentCurrentVersion: '1.0.0',
+            parentLatestVersion: '1.0.0',
+            parentSemVerJump: 'None',
+            parentRiskLevel: 'Low',
+            parentScope: 'runtime',
+            isDirectChild: true,
+            resolutionLikelihood: 'unlikely',
+            summary: 'Already up to date.',
+            paths: [['pinned-parent', 'mini-dep']],
+          },
+        ],
+      }),
+    );
+
+    expect(result?.strategy).toBe('override');
+    expect(result?.command).toBe('npm install mini-dep@2.0.0');
+    expect(result?.note).toMatch(/no direct parent upgrade is likely/i);
+    expect(result?.overrideSnippet).toBe('"overrides": { "mini-dep": "2.0.0" }');
+  });
+
+  it('recommends upgrading the direct parent for transitive NuGet packages with PackageReference fallback', () => {
+    const result = getManualUpgradeCommand(
+      makePackage({
+        id: 'nuget:system.text.json@7.0.0',
+        name: 'System.Text.Json',
+        ecosystem: 'nuget',
+        isDirect: false,
+        currentVersion: '7.0.0',
+        latestVersion: '8.0.5',
+        parentRecommendations: [
+          {
+            parentPackageId: 'nuget:my.lib@1.0.0',
+            parentName: 'My.Lib',
+            parentCurrentVersion: '1.0.0',
+            parentLatestVersion: '2.0.0',
+            parentLatestCompatibleVersion: '2.0.0',
+            parentSemVerJump: 'Major',
+            parentRiskLevel: 'Low',
+            parentScope: 'runtime',
+            isDirectChild: true,
+            resolutionLikelihood: 'eliminates',
+            summary: 'Drops System.Text.Json dependency.',
+            paths: [['Api', 'My.Lib', 'System.Text.Json']],
+          },
+        ],
+      }),
+      'backend/Api/Api.csproj',
+    );
+
+    expect(result?.strategy).toBe('parent-upgrade');
+    expect(result?.command).toBe('dotnet add backend/Api/Api.csproj package My.Lib --version 2.0.0');
+    expect(result?.overrideCommand).toBe(
+      'dotnet add backend/Api/Api.csproj package System.Text.Json --version 8.0.5',
+    );
   });
 
   it('generates dotnet add package command for NuGet without project file', () => {

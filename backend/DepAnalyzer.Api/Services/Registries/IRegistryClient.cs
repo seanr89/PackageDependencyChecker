@@ -30,7 +30,8 @@ public sealed record RegistryLookupResult(
     bool IsDeprecated = false,
     string? DeprecationMessage = null,
     string? AlternatePackage = null,
-    DateTimeOffset? PublishedAtUtc = null);
+    DateTimeOffset? PublishedAtUtc = null,
+    IReadOnlyDictionary<string, string>? TargetVersionDependencies = null);
 
 public sealed record RegistryBatchResult(
     IReadOnlyDictionary<string, RegistryLookupResult> Results,

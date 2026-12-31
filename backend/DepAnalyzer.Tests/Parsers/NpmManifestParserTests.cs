@@ -407,4 +407,140 @@ public class NpmManifestParserTests
         Assert.Equal(expectedVersion, dep.CurrentVersion);
         Assert.Equal($"npm:sample-pkg@{expectedVersion}", dep.Id);
     }
+
+    [Fact]
+    public void Parse_DiamondMultiParentGraph_CapturesAllUniqueChainsAndKeepsShortestFirst()
+    {
+        const string lockfile = """
+        {
+          "name": "diamond-app",
+          "lockfileVersion": 3,
+          "packages": {
+            "": {
+              "dependencies": {
+                "parent-a": "^1.0.0",
+                "parent-b": "^1.0.0",
+                "parent-c": "^1.0.0"
+              }
+            },
+            "node_modules/parent-a": {
+              "version": "1.0.0",
+              "dependencies": {
+                "mid": "1.0.0"
+              }
+            },
+            "node_modules/mid": {
+              "version": "1.0.0",
+              "dependencies": {
+                "leaf": "1.0.0"
+              }
+            },
+            "node_modules/parent-b": {
+              "version": "1.0.0",
+              "dependencies": {
+                "leaf": "1.0.0"
+              }
+            },
+            "node_modules/parent-c": {
+              "version": "1.0.0",
+              "dependencies": {
+                "leaf": "1.0.0"
+              }
+            },
+            "node_modules/parent-c/node_modules/leaf": {
+              "version": "1.0.0"
+            },
+            "node_modules/leaf": {
+              "version": "1.0.0"
+            }
+          }
+        }
+        """;
+
+        var result = _parser.Parse([new ManifestFileInput("package-lock.json", lockfile)]);
+
+        var leaf = Assert.Single(result.Dependencies, d => d.Id == "npm:leaf@1.0.0");
+        Assert.False(leaf.IsDirect);
+        Assert.Equal(["parent-b", "leaf"], leaf.DependencyChain);
+        Assert.Equal(3, leaf.TotalDependencyChainCount);
+        Assert.NotNull(leaf.DependencyChains);
+        Assert.Equal(3, leaf.DependencyChains.Count);
+        Assert.Contains(leaf.DependencyChains, c => c.SequenceEqual(["parent-a", "mid", "leaf"]));
+        Assert.Contains(leaf.DependencyChains, c => c.SequenceEqual(["parent-b", "leaf"]));
+        Assert.Contains(leaf.DependencyChains, c => c.SequenceEqual(["parent-c", "leaf"]));
+    }
+
+    [Fact]
+    public void Parse_CapsChainsAtTenWhilePrioritizingDistinctDirectParents()
+    {
+        var rootDeps = string.Join(",\n", Enumerable.Range(1, 12).Select(i => $"\"parent-{i:D2}\": \"1.0.0\""));
+        var parentEntries = string.Join(",\n", Enumerable.Range(1, 12).Select(i =>
+            $$"""
+            "node_modules/parent-{{i:D2}}": {
+              "version": "1.0.0",
+              "dependencies": { "shared": "1.0.0" }
+            }
+            """));
+
+        var lockfile = $$"""
+        {
+          "name": "fan-in-app",
+          "lockfileVersion": 3,
+          "packages": {
+            "": {
+              "dependencies": {
+                {{rootDeps}}
+              }
+            },
+            {{parentEntries}},
+            "node_modules/shared": {
+              "version": "1.0.0"
+            }
+          }
+        }
+        """;
+
+        var result = _parser.Parse([new ManifestFileInput("package-lock.json", lockfile)]);
+        var shared = Assert.Single(result.Dependencies, d => d.Id == "npm:shared@1.0.0");
+
+        Assert.Equal(12, shared.TotalDependencyChainCount);
+        Assert.NotNull(shared.DependencyChains);
+        Assert.Equal(10, shared.DependencyChains.Count);
+        Assert.Equal(10, shared.DependencyChains.Select(c => c[0]).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(shared.DependencyChain, shared.DependencyChains[0]);
+    }
+
+    [Fact]
+    public void Parse_CyclicGraph_TerminatesCleanlyWithoutDuplicateCyclePaths()
+    {
+        const string lockfile = """
+        {
+          "name": "cycle-app",
+          "lockfileVersion": 3,
+          "packages": {
+            "": {
+              "dependencies": { "pkg-a": "1.0.0" }
+            },
+            "node_modules/pkg-a": {
+              "version": "1.0.0",
+              "dependencies": { "pkg-b": "1.0.0" }
+            },
+            "node_modules/pkg-b": {
+              "version": "1.0.0",
+              "dependencies": { "pkg-a": "1.0.0" }
+            }
+          }
+        }
+        """;
+
+        var result = _parser.Parse([new ManifestFileInput("package-lock.json", lockfile)]);
+
+        var pkgA = Assert.Single(result.Dependencies, d => d.Id == "npm:pkg-a@1.0.0");
+        Assert.Equal(["pkg-a"], pkgA.DependencyChain);
+        Assert.Equal(1, pkgA.TotalDependencyChainCount);
+
+        var pkgB = Assert.Single(result.Dependencies, d => d.Id == "npm:pkg-b@1.0.0");
+        Assert.Equal(["pkg-a", "pkg-b"], pkgB.DependencyChain);
+        Assert.Equal(1, pkgB.TotalDependencyChainCount);
+    }
 }

@@ -520,6 +520,62 @@ public sealed class NpmRegistryClientTests
         Assert.Equal(new DateTimeOffset(2024, 6, 15, 10, 30, 0, TimeSpan.Zero), result.PublishedAtUtc);
     }
 
+    [Fact]
+    public async Task LookupAsync_ExtractsTargetVersionDependencies_IncludingOptionalAndEmptyCompleteEntries()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var json = req.RequestUri!.AbsoluteUri.EndsWith("/parent-pkg", StringComparison.Ordinal)
+                ? """
+                  {
+                    "name": "parent-pkg",
+                    "dist-tags": { "latest": "3.0.0" },
+                    "repository": { "url": "https://github.com/org/parent-pkg" },
+                    "versions": {
+                      "1.0.0": { "dependencies": { "leaf": "^1.0.0" } },
+                      "2.0.0": {
+                        "engines": { "node": ">=18" },
+                        "dependencies": { "leaf": "^2.0.0" },
+                        "optionalDependencies": { "opt-dep": "^1.2.0", "leaf": "^0.9.0" }
+                      },
+                      "3.0.0": {
+                        "engines": { "node": ">=22" },
+                        "dependencies": { "leaf": "^3.0.0" }
+                      }
+                    }
+                  }
+                  """
+                : """
+                  {
+                    "name": "zero-dep-pkg",
+                    "dist-tags": { "latest": "2.0.0" },
+                    "repository": { "url": "https://github.com/org/zero-dep-pkg" },
+                    "versions": {
+                      "1.0.0": { "version": "1.0.0", "dependencies": { "leaf": "^1.0.0" } },
+                      "2.0.0": { "version": "2.0.0", "dist": { "shasum": "abc" } }
+                    }
+                  }
+                  """;
+            return Task.FromResult(CreateJsonResponse(json));
+        });
+
+        var client = CreateClient(handler);
+        var parentQuery = new RegistryLookupQuery("npm:parent-pkg@1.0.0", "parent-pkg", Ecosystem.Npm, "1.0.0", "node >=18");
+        var zeroQuery = new RegistryLookupQuery("npm:zero-dep-pkg@1.0.0", "zero-dep-pkg", Ecosystem.Npm, "1.0.0");
+
+        var batch = await client.LookupAsync([parentQuery, zeroQuery]);
+
+        var parentResult = batch.Results[parentQuery.PackageKey];
+        Assert.Equal("2.0.0", parentResult.LatestCompatibleVersion);
+        Assert.NotNull(parentResult.TargetVersionDependencies);
+        Assert.Equal("^2.0.0", parentResult.TargetVersionDependencies["leaf"]);
+        Assert.Equal("^1.2.0", parentResult.TargetVersionDependencies["opt-dep"]);
+
+        var zeroResult = batch.Results[zeroQuery.PackageKey];
+        Assert.NotNull(zeroResult.TargetVersionDependencies);
+        Assert.Empty(zeroResult.TargetVersionDependencies);
+    }
+
     private static NpmRegistryClient CreateClient(
         HttpMessageHandler handler,
         int maxConcurrency = 8,
