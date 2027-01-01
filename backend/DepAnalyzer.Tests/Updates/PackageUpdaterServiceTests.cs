@@ -1,8 +1,11 @@
 using System.Text.Json;
 using System.Xml.Linq;
+using DepAnalyzer.Api.Configuration;
 using DepAnalyzer.Api.Models;
 using DepAnalyzer.Api.Services.Scoring;
 using DepAnalyzer.Api.Services.Updates;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
 
 namespace DepAnalyzer.Tests.Updates;
 
@@ -449,5 +452,166 @@ public sealed class PackageUpdaterServiceTests : IDisposable
         Assert.Equal(0, response.Analysis.Summary.UpgradeablePackages);
         Assert.NotNull(response.Analysis.Projects);
         Assert.All(response.Analysis.Projects, p => Assert.Equal(0, p.Summary.UpgradeablePackages));
+    }
+
+    [Fact]
+    public async Task PreviewUpdatesAsync_ReturnsCombinedDiffWithoutModifyingDisk()
+    {
+        var packageJsonPath = Path.Combine(_tempDir, "package.json");
+        const string original = """
+            {
+              "name": "sample-web",
+              "dependencies": {
+                "lodash": "^4.17.20",
+                "chalk": "^5.2.0"
+              }
+            }
+            """;
+        await File.WriteAllTextAsync(packageJsonPath, original);
+
+        var analysis = new AnalysisResponse(
+            AnalysisId: "preview-1",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "sample-web",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(0, 0, new Dictionary<RiskLevel, int> { [RiskLevel.Critical] = 0, [RiskLevel.High] = 0, [RiskLevel.Medium] = 0, [RiskLevel.Low] = 0 }, 0),
+            Packages:
+            [
+                new PackageAnalysisResult(
+                    Id: "npm:lodash@4.17.20",
+                    Name: "lodash",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "4.17.20",
+                    LatestVersion: "4.17.21",
+                    LatestCompatibleVersion: "4.17.21",
+                    SemVerJump: SemVerJump.Patch,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["lodash"],
+                    RiskLevel: RiskLevel.Low,
+                    RiskScore: 20,
+                    RiskFactors: [],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: []),
+                new PackageAnalysisResult(
+                    Id: "npm:chalk@5.2.0",
+                    Name: "chalk",
+                    Ecosystem: Ecosystem.Npm,
+                    CurrentVersion: "5.2.0",
+                    LatestVersion: "5.3.0",
+                    LatestCompatibleVersion: "5.3.0",
+                    SemVerJump: SemVerJump.Minor,
+                    IsDirect: true,
+                    Scope: DependencyScope.Runtime,
+                    DependencyChain: ["chalk"],
+                    RiskLevel: RiskLevel.Medium,
+                    RiskScore: 30,
+                    RiskFactors: [],
+                    SecurityAdvisories: [],
+                    BreakingChanges: [],
+                    UsageLocations: [])
+            ],
+            Warnings: [],
+            RepoPath: _tempDir,
+            PrimaryManifestFile: "package.json");
+
+        var preview = await _updater.PreviewUpdatesAsync(
+            analysis,
+            new PackageUpdateRequest(
+            [
+                new PackageUpdateTargetRequest("npm:lodash@4.17.20"),
+                new PackageUpdateTargetRequest("npm:chalk@5.2.0")
+            ]));
+
+        Assert.True(preview.HasChanges);
+        var diff = Assert.Single(preview.FileDiffs);
+        Assert.Equal("package.json", diff.FilePath);
+        Assert.Equal(2, diff.Additions);
+        Assert.Equal(2, diff.Deletions);
+        Assert.Contains("^4.17.21", diff.UnifiedDiff);
+        Assert.Contains("^5.3.0", diff.UnifiedDiff);
+
+        // File on disk must remain untouched.
+        Assert.Equal(original, await File.ReadAllTextAsync(packageJsonPath));
+    }
+
+    [Fact]
+    public async Task RollbackUpdateAsync_RestoresManifestAndRemovesGeneratedLockfileAndPreventsDoubleRollback()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var rollbackStore = new UpdateRollbackStore(cache, Options.Create(new AnalyzerOptions()));
+        var updaterWithStore = new PackageUpdaterService(new RiskScoringEngine(), rollbackStore, verificationService: null);
+
+        var packageJsonPath = Path.Combine(_tempDir, "package.json");
+        var lockfilePath = Path.Combine(_tempDir, "package-lock.json");
+        const string originalPkg = """
+            {
+              "name": "rollback-demo",
+              "dependencies": {
+                "lodash": "^4.17.20"
+              }
+            }
+            """;
+        await File.WriteAllTextAsync(packageJsonPath, originalPkg);
+
+        var originalPkgResult = new PackageAnalysisResult(
+            Id: "npm:lodash@4.17.20",
+            Name: "lodash",
+            Ecosystem: Ecosystem.Npm,
+            CurrentVersion: "4.17.20",
+            LatestVersion: "4.17.21",
+            LatestCompatibleVersion: "4.17.21",
+            SemVerJump: SemVerJump.Patch,
+            IsDirect: true,
+            Scope: DependencyScope.Runtime,
+            DependencyChain: ["lodash"],
+            RiskLevel: RiskLevel.Low,
+            RiskScore: 20,
+            RiskFactors: [],
+            SecurityAdvisories: [],
+            BreakingChanges: [],
+            UsageLocations: []);
+
+        var analysis = new AnalysisResponse(
+            AnalysisId: "rollback-1",
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            Ecosystem: Ecosystem.Npm,
+            ProjectName: "rollback-demo",
+            TargetRuntime: "node >=20",
+            Summary: new AnalysisSummary(1, 1, new Dictionary<RiskLevel, int> { [RiskLevel.Critical] = 0, [RiskLevel.High] = 0, [RiskLevel.Medium] = 0, [RiskLevel.Low] = 1 }, 0),
+            Packages: [originalPkgResult],
+            Warnings: [],
+            RepoPath: _tempDir,
+            PrimaryManifestFile: "package.json");
+
+        var updateResponse = await updaterWithStore.UpdatePackagesAsync(
+            analysis,
+            new PackageUpdateRequest([new PackageUpdateTargetRequest("npm:lodash@4.17.20")]));
+
+        Assert.NotNull(updateResponse.RollbackId);
+        Assert.Contains("^4.17.21", await File.ReadAllTextAsync(packageJsonPath));
+        Assert.Equal(0, updateResponse.Analysis.Summary.UpgradeablePackages);
+
+        // Simulate lockfile created during post-update sync.
+        await File.WriteAllTextAsync(lockfilePath, "{\"lockfileVersion\": 3}");
+
+        var rollback = await updaterWithStore.RollbackUpdateAsync(
+            updateResponse.Analysis,
+            new PackageUpdateRollbackRequest(updateResponse.RollbackId));
+
+        Assert.Contains("package.json", rollback.RestoredFiles);
+        Assert.Contains("package-lock.json", rollback.RemovedFiles);
+        Assert.Equal(originalPkg, await File.ReadAllTextAsync(packageJsonPath));
+        Assert.False(File.Exists(lockfilePath));
+        Assert.Equal(1, rollback.Analysis.Summary.UpgradeablePackages);
+        Assert.Equal("4.17.20", rollback.Analysis.Packages[0].CurrentVersion);
+
+        // Second rollback with same ID must fail cleanly.
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            updaterWithStore.RollbackUpdateAsync(
+                rollback.Analysis,
+                new PackageUpdateRollbackRequest(updateResponse.RollbackId)));
     }
 }

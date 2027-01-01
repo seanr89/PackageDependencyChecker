@@ -18,6 +18,8 @@ public sealed class AnalyzerOptions
     public bool EnableExploitabilityEnrichment { get; set; } = true;
     public int KevCacheTtlMinutes { get; set; } = 1440;
     public int EpssCacheTtlMinutes { get; set; } = 360;
+    public int PostUpdateCommandTimeoutSeconds { get; set; } = 180;
+    public int MaxPostUpdateOutputBytes { get; set; } = 262_144;
     public string[] AllowedCorsOrigins { get; set; } = [];
     public string? FrontendDistPath { get; set; }
 }

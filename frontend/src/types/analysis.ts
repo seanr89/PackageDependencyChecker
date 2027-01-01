@@ -215,6 +215,17 @@ export interface ReportExportRequest {
 }
 
 export type PackageUpdateStatus = 'updated' | 'skipped' | 'failed';
+export type DiffLineKind = 'context' | 'added' | 'removed';
+export type NpmSyncMode = 'package-lock-only' | 'full-install';
+export type VerificationStepKind = 'lockfile-sync' | 'build' | 'test';
+export type VerificationStepStatus = 'succeeded' | 'failed' | 'timed-out' | 'skipped';
+
+export interface PostUpdateVerificationOptions {
+  syncLockfile?: boolean;
+  npmSyncMode?: NpmSyncMode;
+  runBuild?: boolean;
+  runTests?: boolean;
+}
 
 export interface PackageUpdateTargetRequest {
   packageId: string;
@@ -223,6 +234,7 @@ export interface PackageUpdateTargetRequest {
 
 export interface PackageUpdateRequest {
   packages: PackageUpdateTargetRequest[];
+  verification?: PostUpdateVerificationOptions;
 }
 
 export interface PackageUpdateItemResult {
@@ -235,9 +247,79 @@ export interface PackageUpdateItemResult {
   message: string;
 }
 
+export interface DiffLine {
+  kind: DiffLineKind;
+  oldLineNumber?: number | null;
+  newLineNumber?: number | null;
+  content: string;
+}
+
+export interface ManifestFileDiff {
+  filePath: string;
+  ecosystem: Ecosystem;
+  unifiedDiff: string;
+  lines: DiffLine[];
+  additions: number;
+  deletions: number;
+}
+
+export interface PackageUpdatePreviewResponse {
+  results: PackageUpdateItemResult[];
+  fileDiffs: ManifestFileDiff[];
+  hasChanges: boolean;
+}
+
+export interface VerificationCommandResult {
+  kind: VerificationStepKind;
+  ecosystem: Ecosystem;
+  workingDirectory: string;
+  command: string;
+  status: VerificationStepStatus;
+  exitCode?: number | null;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  outputTruncated?: boolean;
+  message?: string | null;
+}
+
+export interface PostUpdateVerificationResult {
+  succeeded: boolean;
+  lockfileRefreshed: boolean;
+  refreshedLockfiles: string[];
+  steps: VerificationCommandResult[];
+}
+
 export interface PackageUpdateResponse {
   results: PackageUpdateItemResult[];
   analysis: AnalysisResponse;
+  fileDiffs?: ManifestFileDiff[] | null;
+  rollbackId?: string | null;
+  verification?: PostUpdateVerificationResult | null;
+}
+
+export interface PostUpdateVerifyRequest {
+  rollbackId?: string | null;
+  verification: PostUpdateVerificationOptions;
+  modifiedFiles?: string[] | null;
+}
+
+export interface PostUpdateVerifyResponse {
+  verification: PostUpdateVerificationResult;
+  analysis: AnalysisResponse;
+  rollbackId?: string | null;
+}
+
+export interface PackageUpdateRollbackRequest {
+  rollbackId: string;
+}
+
+export interface PackageUpdateRollbackResponse {
+  rollbackId: string;
+  restoredFiles: string[];
+  removedFiles: string[];
+  analysis: AnalysisResponse;
+  message: string;
 }
 
 export interface GitRepoStatusResponse {

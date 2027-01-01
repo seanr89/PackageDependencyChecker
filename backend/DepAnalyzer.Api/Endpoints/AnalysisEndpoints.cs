@@ -39,6 +39,12 @@ public static class AnalysisEndpoints
 
         app.MapPost("/api/analysis/{id}/update", HandleUpdatePackagesAsync);
 
+        app.MapPost("/api/analysis/{id}/update/preview", HandlePreviewUpdatesAsync);
+
+        app.MapPost("/api/analysis/{id}/update/verify", HandleVerifyUpdatesAsync);
+
+        app.MapPost("/api/analysis/{id}/update/rollback", HandleRollbackUpdateAsync);
+
         app.MapGet("/api/analysis/{id}/git/status", HandleGetGitStatusAsync);
 
         app.MapPost("/api/analysis/{id}/git/quick-wins-branch", HandleCreateQuickWinsBranchAsync);
@@ -437,6 +443,187 @@ public static class AnalysisEndpoints
             return Results.Problem(
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Package update failed",
+                detail: ex.Message);
+        }
+    }
+
+    private static async Task<IResult> HandlePreviewUpdatesAsync(
+        string id,
+        PackageUpdateRequest? request,
+        IAnalysisJobStore jobStore,
+        IPackageUpdaterService updaterService,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.Packages is null || request.Packages.Count == 0)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid preview request",
+                detail: "Provide at least one package to preview updates.");
+        }
+
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status != AnalysisStage.Completed || snapshot.Result is null)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Analysis not ready",
+                detail: "Update previews are only available after analysis has completed.");
+        }
+
+        try
+        {
+            var preview = await updaterService
+                .PreviewUpdatesAsync(snapshot.Result, request, cancellationToken)
+                .ConfigureAwait(false);
+            return Results.Ok(preview);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Preview failed",
+                detail: ex.Message);
+        }
+    }
+
+    private static async Task<IResult> HandleVerifyUpdatesAsync(
+        string id,
+        PostUpdateVerifyRequest? request,
+        IAnalysisJobStore jobStore,
+        IUpdateRollbackStore rollbackStore,
+        IPostUpdateVerificationService verificationService,
+        CancellationToken cancellationToken)
+    {
+        if (request?.Verification is null || !request.Verification.HasAnyEnabled)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid verification request",
+                detail: "Enable at least one post-update verification step (syncLockfile, runBuild, or runTests).");
+        }
+
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status != AnalysisStage.Completed || snapshot.Result is null)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Analysis not ready",
+                detail: "Post-update verification can only run after analysis has completed.");
+        }
+
+        IReadOnlyList<string> modifiedFiles = request.ModifiedFiles ?? [];
+        IReadOnlyList<string> updatedPackageIds = [];
+
+        if (!string.IsNullOrWhiteSpace(request.RollbackId) &&
+            rollbackStore.TryGet(id, request.RollbackId, out var rollbackSnapshot))
+        {
+            if (modifiedFiles.Count == 0)
+            {
+                modifiedFiles = rollbackSnapshot.ModifiedFiles;
+            }
+
+            updatedPackageIds = rollbackSnapshot.UpdatedPackageIds;
+        }
+
+        if (modifiedFiles.Count == 0)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "No modified files",
+                detail: "Provide a valid rollbackId or modifiedFiles list to run post-update verification.");
+        }
+
+        try
+        {
+            var verifyResponse = await verificationService
+                .VerifyAndRefreshAsync(
+                    snapshot.Result,
+                    modifiedFiles,
+                    updatedPackageIds,
+                    request.Verification,
+                    request.RollbackId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            jobStore.UpdateResult(id, verifyResponse.Analysis);
+            return Results.Ok(verifyResponse);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Post-update verification failed",
+                detail: ex.Message);
+        }
+    }
+
+    private static async Task<IResult> HandleRollbackUpdateAsync(
+        string id,
+        PackageUpdateRollbackRequest? request,
+        IAnalysisJobStore jobStore,
+        IPackageUpdaterService updaterService,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.RollbackId))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid rollback request",
+                detail: "The 'rollbackId' field is required.");
+        }
+
+        if (!jobStore.TryGetSnapshot(id, out var snapshot))
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Analysis not found",
+                detail: $"No analysis job was found for id '{id}'.");
+        }
+
+        if (snapshot.Status != AnalysisStage.Completed || snapshot.Result is null)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "Analysis not ready",
+                detail: "Rollback is only available after analysis has completed.");
+        }
+
+        try
+        {
+            var rollbackResponse = await updaterService
+                .RollbackUpdateAsync(snapshot.Result, request, cancellationToken)
+                .ConfigureAwait(false);
+
+            jobStore.UpdateResult(id, rollbackResponse.Analysis);
+            return Results.Ok(rollbackResponse);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Rollback snapshot not found",
+                detail: ex.Message);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException)
+        {
+            return Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Rollback failed",
                 detail: ex.Message);
         }
     }
