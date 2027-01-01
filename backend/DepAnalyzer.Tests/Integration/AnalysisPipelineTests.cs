@@ -9,6 +9,7 @@ using DepAnalyzer.Api.Services.Health;
 using DepAnalyzer.Api.Services.Parsers;
 using DepAnalyzer.Api.Services.Registries;
 using DepAnalyzer.Api.Services.RepoScanner;
+using DepAnalyzer.Api.Services.Updates;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -1243,6 +1244,184 @@ public sealed class AnalysisPipelineTests : IClassFixture<WebApplicationFactory<
         Assert.Equal(ParentResolutionLikelihood.Eliminates, leafResult.ParentRecommendations[0].ResolutionLikelihood);
         Assert.Equal("parent-b", leafResult.ParentRecommendations[1].ParentName);
         Assert.Equal(ParentResolutionLikelihood.BumpsVersion, leafResult.ParentRecommendations[1].ResolutionLikelihood);
+    }
+
+    [Fact]
+    public async Task PostUpdateWorkflow_PreviewApplyVerifyAndRollback_WorksEndToEnd()
+    {
+        var tempRepo = Directory.CreateTempSubdirectory("depcheck-e2e-update-");
+        try
+        {
+            var pkgJsonPath = Path.Combine(tempRepo.FullName, "package.json");
+            var lockJsonPath = Path.Combine(tempRepo.FullName, "package-lock.json");
+            const string initialPkgJson = """
+                {
+                  "name": "e2e-web",
+                  "dependencies": {
+                    "lodash": "^4.17.20"
+                  }
+                }
+                """;
+            const string initialLockJson = """
+                {
+                  "name": "e2e-web",
+                  "lockfileVersion": 3,
+                  "packages": {
+                    "": {
+                      "name": "e2e-web",
+                      "dependencies": { "lodash": "^4.17.20" }
+                    },
+                    "node_modules/lodash": {
+                      "version": "4.17.20"
+                    }
+                  }
+                }
+                """;
+            await File.WriteAllTextAsync(pkgJsonPath, initialPkgJson);
+            await File.WriteAllTextAsync(lockJsonPath, initialLockJson);
+
+            var fakeRunner = new FakeCommandExecutionRunner(async spec =>
+            {
+                if (spec.Executable == "npm" && spec.Arguments.SequenceEqual(["install", "--package-lock-only"]))
+                {
+                    await File.WriteAllTextAsync(lockJsonPath, """
+                        {
+                          "name": "e2e-web",
+                          "lockfileVersion": 3,
+                          "packages": {
+                            "": {
+                              "name": "e2e-web",
+                              "dependencies": { "lodash": "^4.17.21" }
+                            },
+                            "node_modules/lodash": {
+                              "version": "4.17.21"
+                            }
+                          }
+                        }
+                        """);
+                }
+
+                return new CommandExecutionResult(0, "synced", string.Empty, false, false, 45);
+            });
+
+            using var factory = _baseFactory.WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<IRegistryClient>();
+                    services.RemoveAll<IAdvisoryClient>();
+                    services.RemoveAll<IChangelogAnalyzer>();
+                    services.RemoveAll<ICommandExecutionRunner>();
+
+                    services.AddSingleton<IRegistryClient>(new FakeRegistryClient(
+                        Ecosystem.Npm,
+                        queries => new RegistryBatchResult(
+                            queries.ToDictionary(
+                                q => q.PackageKey,
+                                q => new RegistryLookupResult(
+                                    q.PackageKey, q.Name, Ecosystem.Npm, q.CurrentVersion,
+                                    LatestVersion: "4.17.21",
+                                    LatestCompatibleVersion: "4.17.21",
+                                    IsRuntimeCompatible: true)),
+                            [])));
+                    services.AddSingleton<IAdvisoryClient>(new FakeAdvisoryClient(_ =>
+                        new AdvisoryLookupResult(new Dictionary<string, IReadOnlyList<SecurityAdvisory>>(), 0, [])));
+                    services.AddSingleton<IChangelogAnalyzer>(new FakeChangelogAnalyzer(_ =>
+                        new ChangelogAnalysisResult(new Dictionary<string, PackageChangelogResult>(), [])));
+                    services.AddSingleton<ICommandExecutionRunner>(fakeRunner);
+                });
+            });
+
+            using var client = factory.CreateClient();
+            using var discoverContent = new StringContent(
+                JsonSerializer.Serialize(new { repoPath = tempRepo.FullName }, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            using var discoverResponse = await client.PostAsync("/api/repo/discover", discoverContent);
+            discoverResponse.EnsureSuccessStatusCode();
+            var discovery = await DeserializeAsync<RepoDiscoveryResponse>(discoverResponse.Content);
+            var manifestId = Assert.Single(discovery.Manifests).Id;
+
+            using var form = new MultipartFormDataContent
+            {
+                { new StringContent(tempRepo.FullName), "repoPath" },
+                { new StringContent(manifestId), "manifestId" }
+            };
+            using var uploadResponse = await client.PostAsync("/api/analyze/upload", form);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResponse.StatusCode);
+            var accepted = await DeserializeAsync<AnalysisJobAccepted>(uploadResponse.Content);
+            await WaitForCompletionAsync(client, accepted.ResultUrl);
+
+            using var resultResponse = await client.GetAsync(accepted.ResultUrl);
+            var analysis = await DeserializeAsync<AnalysisResponse>(resultResponse.Content);
+            var pkg = Assert.Single(analysis.Packages, p => p.Name == "lodash");
+
+            // 1. Preview (must not modify disk)
+            using var previewContent = new StringContent(
+                JsonSerializer.Serialize(new PackageUpdateRequest([new PackageUpdateTargetRequest(pkg.Id, "4.17.21")]), JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            using var previewResponse = await client.PostAsync($"/api/analysis/{accepted.AnalysisId}/update/preview", previewContent);
+            previewResponse.EnsureSuccessStatusCode();
+            var preview = await DeserializeAsync<PackageUpdatePreviewResponse>(previewResponse.Content);
+            Assert.True(preview.HasChanges);
+            Assert.Single(preview.FileDiffs);
+            Assert.Equal(initialPkgJson, await File.ReadAllTextAsync(pkgJsonPath));
+
+            // 2. Apply update
+            using var updateContent = new StringContent(
+                JsonSerializer.Serialize(new PackageUpdateRequest([new PackageUpdateTargetRequest(pkg.Id, "4.17.21")]), JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            using var updateResponse = await client.PostAsync($"/api/analysis/{accepted.AnalysisId}/update", updateContent);
+            updateResponse.EnsureSuccessStatusCode();
+            var updated = await DeserializeAsync<PackageUpdateResponse>(updateResponse.Content);
+            Assert.False(string.IsNullOrWhiteSpace(updated.RollbackId));
+            Assert.Contains("^4.17.21", await File.ReadAllTextAsync(pkgJsonPath));
+
+            // 3. Verify & refresh lockfile
+            using var verifyContent = new StringContent(
+                JsonSerializer.Serialize(new PostUpdateVerifyRequest(
+                    updated.RollbackId,
+                    new PostUpdateVerificationOptions(SyncLockfile: true, NpmSyncMode: NpmSyncMode.PackageLockOnly)), JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            using var verifyResponse = await client.PostAsync($"/api/analysis/{accepted.AnalysisId}/update/verify", verifyContent);
+            verifyResponse.EnsureSuccessStatusCode();
+            var verified = await DeserializeAsync<PostUpdateVerifyResponse>(verifyResponse.Content);
+            Assert.True(verified.Verification.Succeeded);
+            Assert.True(verified.Verification.LockfileRefreshed);
+            Assert.Contains("4.17.21", await File.ReadAllTextAsync(lockJsonPath));
+
+            // 4. Rollback restores both package.json and package-lock.json
+            using var rollbackContent = new StringContent(
+                JsonSerializer.Serialize(new PackageUpdateRollbackRequest(updated.RollbackId!), JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+            using var rollbackResponse = await client.PostAsync($"/api/analysis/{accepted.AnalysisId}/update/rollback", rollbackContent);
+            rollbackResponse.EnsureSuccessStatusCode();
+            var rolledBack = await DeserializeAsync<PackageUpdateRollbackResponse>(rollbackResponse.Content);
+            Assert.Contains("package.json", rolledBack.RestoredFiles);
+            Assert.Contains("package-lock.json", rolledBack.RestoredFiles);
+            Assert.Equal(initialPkgJson, await File.ReadAllTextAsync(pkgJsonPath));
+            Assert.Equal(initialLockJson, await File.ReadAllTextAsync(lockJsonPath));
+            Assert.Equal("4.17.20", rolledBack.Analysis.Packages[0].CurrentVersion);
+        }
+        finally
+        {
+            if (tempRepo.Exists)
+            {
+                tempRepo.Delete(recursive: true);
+            }
+        }
+    }
+
+    private sealed class FakeCommandExecutionRunner(
+        Func<CommandExecutionSpec, Task<CommandExecutionResult>> handler) : ICommandExecutionRunner
+    {
+        public Task<CommandExecutionResult> RunAsync(
+            CommandExecutionSpec spec,
+            CancellationToken cancellationToken = default) => handler(spec);
     }
 
     private sealed class FakeAdvisoryEnrichmentClient(

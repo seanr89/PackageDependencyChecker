@@ -17,11 +17,12 @@ A **local-first, zero-database web application** for analyzing `npm`, `NuGet`, a
 - **Deterministic Risk Scoring:** Computes `0–100` upgrade risk scores (`Critical`, `High`, `Medium`, `Low`) independent of CVE severity and exploitability signals, short-circuiting up-to-date packages to `0` (`Low`), clamping upgradeable packages to `[5, 100]`, and flagging Quick Wins (`securityAdvisories.length > 0 && riskLevel === 'Low' && semVerJump !== 'None'`).
 - **Exploitability & Package Health Signals:** Enriches OSV advisories with **CISA KEV** (actively exploited CVEs) and **FIRST EPSS** (30-day exploitation probability and percentile) alongside package deprecation notices, staleness detection, GitHub archive status, and **OpenSSF Scorecard** ratings — cached locally with graceful non-fatal warnings if feeds are unreachable.
 - **Interactive Dashboard** ([RiskMatrix](#risk-matrix-cross-filtering--quick-wins), [detail drawer](#package-detail-drawer)): React + TypeScript + Vite + Tailwind CSS UI featuring summary KPI cards (with KEV and Peak EPSS pills), a clickable 4×5 **RiskMatrix** (Upgrade Risk × Security Impact) with cross-filtering, a compact 7-column sortable/searchable TanStack Table (with nested health, breaking-change, and usage badges plus an `EPSS` tooltip), a package detail drawer, and collapsible non-fatal warnings.
+- **Manifest Diff Preview, Post-Update Verification & Rollback** ([screenshot](#manifest-diff-preview--post-update-verification)): Preview exact line-numbered unified diffs before applying single or bulk Mode B updates, opt into strictly allowlisted post-update lockfile sync (`npm install --package-lock-only` / `npm install`, `dotnet restore`), build, and test execution with captured stdout/stderr and automatic lockfile re-scoring, and revert modified manifests and companion lockfiles with one click if verification fails.
 - **Report Export** ([screenshot](#report-export)): Export filtered or full results as **Markdown (`.md`)**, **standalone HTML (`.html`)**, or **JSON (`.json`)**.
 
 ## Screenshots
 
-Jump to: [Upload & Discovery](#upload--local-repository-discovery) · [Live Progress](#live-pipeline-progress) · [RiskMatrix & Quick Wins](#risk-matrix-cross-filtering--quick-wins) · [Package Detail Drawer](#package-detail-drawer) · [Report Export](#report-export) · [How It Works](#built-in-methodology-guide)
+Jump to: [Upload & Discovery](#upload--local-repository-discovery) · [Live Progress](#live-pipeline-progress) · [RiskMatrix & Quick Wins](#risk-matrix-cross-filtering--quick-wins) · [Package Detail Drawer](#package-detail-drawer) · [Manifest Diff Preview & Verification](#manifest-diff-preview--post-update-verification) · [Report Export](#report-export) · [How It Works](#built-in-methodology-guide)
 
 ### Upload & Local Repository Discovery
 Upload manifests directly in the browser or point DepCheck at a local repository to discover `npm`, `NuGet`, and `Docker` projects automatically.
@@ -42,6 +43,11 @@ Click any cell in the 4×5 **Upgrade Risk × Security Impact Matrix** to isolate
 Inspect deterministic risk-factor explanations, package health and OpenSSF Scorecard ratings, breaking-change release notes with matched local symbols, security advisories with CISA KEV and FIRST EPSS details, and one-click update commands.
 
 [![Package detail drawer open for express showing CISA KEV badge, OpenSSF Scorecard, breaking changes, matched symbols, and security advisories with EPSS probability](docs/images/05-package-detail-drawer.png)](docs/images/05-package-detail-drawer.png)
+
+### Manifest Diff Preview & Post-Update Verification
+Review exact line-numbered manifest changes before applying single or bulk updates, opt into lockfile sync (`npm install --package-lock-only` / `npm install`, `dotnet restore`) and build/test checks with captured logs, and revert modified files in one click if verification fails.
+
+[![Manifest diff preview modal showing package.json line-numbered additions and removals alongside opt-in lockfile sync, npm sync mode radios, and run tests verification controls](docs/images/08-update-diff-preview.png)](docs/images/08-update-diff-preview.png)
 
 ### Report Export
 Export full or risk-filtered findings as Markdown (`.md`), standalone HTML (`.html`), or JSON (`.json`) directly from the dashboard header.

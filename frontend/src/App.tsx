@@ -9,13 +9,14 @@ import {
 } from 'lucide-react';
 import {
   getAnalysis,
+  rollbackPackageUpdates,
   subscribeAnalysisEvents,
-  updateAnalysisPackages,
 } from './api/analyzerClient';
 import { DependencyTable } from './components/DependencyTable';
 import { ExportMenu } from './components/ExportMenu';
 import { HowItWorksPage } from './components/HowItWorksPage';
 import { PackageDetailDrawer } from './components/PackageDetailDrawer';
+import { PackageUpdateModal } from './components/PackageUpdateModal';
 import { ProgressStepper } from './components/ProgressStepper';
 import { QuickWinsBranchModal } from './components/QuickWinsBranchModal';
 import { RiskMatrix } from './components/RiskMatrix';
@@ -29,6 +30,7 @@ import type {
   AnalysisStage,
   CreateQuickWinsBranchResponse,
   PackageAnalysisResult,
+  PackageUpdateRollbackResponse,
   RiskLevel,
 } from './types/analysis';
 import { generatePrDescription } from './utils/prDescription';
@@ -44,6 +46,7 @@ interface UpdateFeedback {
   kind: 'success' | 'warning' | 'error';
   title: string;
   details: string[];
+  rollbackId?: string | null;
 }
 
 function createInitialProgress(accepted: AnalysisJobAccepted): AnalysisProgressEvent {
@@ -79,8 +82,10 @@ export function App() {
   const [staleOnly, setStaleOnly] = useState(false);
   const [archivedOnly, setArchivedOnly] = useState(false);
   const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null);
-  const [updatingPackageIds, setUpdatingPackageIds] = useState<Set<string>>(() => new Set());
+  const [updatingPackageIds] = useState<Set<string>>(() => new Set());
   const [updateFeedback, setUpdateFeedback] = useState<UpdateFeedback | null>(null);
+  const [updateModalPackages, setUpdateModalPackages] = useState<PackageAnalysisResult[] | null>(null);
+  const [revertingFeedback, setRevertingFeedback] = useState(false);
   const [branchModalPackages, setBranchModalPackages] = useState<PackageAnalysisResult[] | null>(null);
   const [branchModalIsQuickWins, setBranchModalIsQuickWins] = useState(false);
   const [quickWinsPrCopyStatus, setQuickWinsPrCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
@@ -149,8 +154,9 @@ export function App() {
     setStaleOnly(false);
     setArchivedOnly(false);
     setSelectedPackageId(null);
-    setUpdatingPackageIds(new Set());
     setUpdateFeedback(null);
+    setUpdateModalPackages(null);
+    setRevertingFeedback(false);
     setBranchModalPackages(null);
     setQuickWinsPrCopyStatus('idle');
     setTablePrCopyStatus('idle');
@@ -306,71 +312,55 @@ export function App() {
     });
   };
 
-  const handleUpdatePackages = async (targets: PackageAnalysisResult[]) => {
+  const handleUpdatePackages = (targets: PackageAnalysisResult[]) => {
     if (!analysisId || targets.length === 0) {
       return;
     }
+    setUpdateModalPackages(targets);
+  };
 
-    setUpdatingPackageIds(new Set(targets.map((pkg) => pkg.id)));
-    setUpdateFeedback(null);
+  const handleUpdateModalAnalysisUpdated = (
+    updatedAnalysis: AnalysisResponse,
+    summary: UpdateFeedback,
+  ) => {
+    setAnalysis(updatedAnalysis);
+    setUpdateFeedback(summary);
+  };
 
+  const handleRollbackComplete = (response: PackageUpdateRollbackResponse) => {
+    setAnalysis(response.analysis);
+    const details = [
+      ...response.restoredFiles.map((file) => `Restored: ${file}`),
+      ...response.removedFiles.map((file) => `Removed: ${file}`),
+    ];
+    setUpdateFeedback({
+      kind: 'success',
+      title: response.message,
+      details,
+      rollbackId: null,
+    });
+  };
+
+  const handleBannerRollback = async () => {
+    if (!analysisId || !updateFeedback?.rollbackId || revertingFeedback) {
+      return;
+    }
+    setRevertingFeedback(true);
     try {
-      const response = await updateAnalysisPackages(analysisId, {
-        packages: targets.map((pkg) => ({
-          packageId: pkg.id,
-          targetVersion: pkg.latestCompatibleVersion ?? pkg.latestVersion,
-        })),
+      const response = await rollbackPackageUpdates(analysisId, {
+        rollbackId: updateFeedback.rollbackId,
       });
-
-      setAnalysis(response.analysis);
-
-      const updated = response.results.filter((r) => r.status === 'updated');
-      const failed = response.results.filter((r) => r.status === 'failed');
-      const skipped = response.results.filter((r) => r.status === 'skipped');
-
-      if (failed.length === 0 && updated.length > 0) {
-        const files = Array.from(new Set(updated.flatMap((r) => r.modifiedFiles)));
-        setUpdateFeedback({
-          kind: 'success',
-          title: `Updated ${updated.length} ${updated.length === 1 ? 'package' : 'packages'}${files.length > 0 ? ` in ${files.join(', ')}` : ''}.`,
-          details: updated.map(
-            (r) => `${r.packageName}: ${r.previousVersion} → ${r.updatedVersion ?? ''}`,
-          ),
-        });
-      } else if (updated.length > 0 && failed.length > 0) {
-        setUpdateFeedback({
-          kind: 'warning',
-          title: `Updated ${updated.length} ${updated.length === 1 ? 'package' : 'packages'}, ${failed.length} failed.`,
-          details: [
-            ...updated.map(
-              (r) => `Updated ${r.packageName}: ${r.previousVersion} → ${r.updatedVersion ?? ''}`,
-            ),
-            ...failed.map((r) => `Failed ${r.packageName}: ${r.message}`),
-          ],
-        });
-      } else if (failed.length > 0) {
-        setUpdateFeedback({
-          kind: 'error',
-          title: `Could not update ${failed.length} ${failed.length === 1 ? 'package' : 'packages'}.`,
-          details: failed.map((r) => `${r.packageName}: ${r.message}`),
-        });
-      } else if (skipped.length > 0) {
-        setUpdateFeedback({
-          kind: 'warning',
-          title: 'Selected packages are already up to date.',
-          details: skipped.map((r) => r.message),
-        });
-      }
+      handleRollbackComplete(response);
     } catch (error) {
       setUpdateFeedback({
         kind: 'error',
-        title: 'Package update failed.',
+        title: 'Rollback failed.',
         details: [
-          error instanceof Error ? error.message : 'Unable to apply package updates.',
+          error instanceof Error ? error.message : 'Unable to revert manifest changes.',
         ],
       });
     } finally {
-      setUpdatingPackageIds(new Set());
+      setRevertingFeedback(false);
     }
   };
 
@@ -539,14 +529,27 @@ export function App() {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setUpdateFeedback(null)}
-                  aria-label="Dismiss update status"
-                  className="rounded p-1 opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {updateFeedback.rollbackId && (
+                    <button
+                      type="button"
+                      disabled={revertingFeedback}
+                      onClick={() => void handleBannerRollback()}
+                      className="inline-flex items-center gap-1 rounded-md border border-current/25 bg-white/80 px-2.5 py-1 text-xs font-semibold transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      {revertingFeedback ? 'Reverting...' : 'Revert'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setUpdateFeedback(null)}
+                    aria-label="Dismiss update status"
+                    className="rounded p-1 opacity-70 transition-opacity hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -630,6 +633,17 @@ export function App() {
                 setBranchModalPackages(pkgs);
               }}
             />
+
+            {analysisId && (
+              <PackageUpdateModal
+                isOpen={updateModalPackages !== null}
+                analysisId={analysisId}
+                packages={updateModalPackages ?? []}
+                onClose={() => setUpdateModalPackages(null)}
+                onAnalysisUpdated={handleUpdateModalAnalysisUpdated}
+                onRollbackComplete={handleRollbackComplete}
+              />
+            )}
 
             {analysisId && (
               <QuickWinsBranchModal

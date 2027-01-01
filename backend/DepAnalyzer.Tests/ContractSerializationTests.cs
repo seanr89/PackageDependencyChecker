@@ -105,6 +105,34 @@ public sealed class ContractSerializationTests
             (ParentResolutionLikelihood.Unlikely, "unlikely"),
             (ParentResolutionLikelihood.Unknown, "unknown")
         });
+
+        AssertEnumValues(new (DiffLineKind Value, string Literal)[]
+        {
+            (DiffLineKind.Context, "context"),
+            (DiffLineKind.Added, "added"),
+            (DiffLineKind.Removed, "removed")
+        });
+
+        AssertEnumValues(new (NpmSyncMode Value, string Literal)[]
+        {
+            (NpmSyncMode.PackageLockOnly, "package-lock-only"),
+            (NpmSyncMode.FullInstall, "full-install")
+        });
+
+        AssertEnumValues(new (VerificationStepKind Value, string Literal)[]
+        {
+            (VerificationStepKind.LockfileSync, "lockfile-sync"),
+            (VerificationStepKind.Build, "build"),
+            (VerificationStepKind.Test, "test")
+        });
+
+        AssertEnumValues(new (VerificationStepStatus Value, string Literal)[]
+        {
+            (VerificationStepStatus.Succeeded, "succeeded"),
+            (VerificationStepStatus.Failed, "failed"),
+            (VerificationStepStatus.TimedOut, "timed-out"),
+            (VerificationStepStatus.Skipped, "skipped")
+        });
     }
 
     [Fact]
@@ -450,6 +478,92 @@ public sealed class ContractSerializationTests
         Assert.Equal(resp.BranchName, respRoundTrip.BranchName);
         Assert.Equal(resp.ModifiedFiles, respRoundTrip.ModifiedFiles);
         Assert.Equal(resp.SuggestedPushCommand, respRoundTrip.SuggestedPushCommand);
+    }
+
+    [Fact]
+    public void PostUpdatePreviewVerifyAndRollbackContracts_RoundTripWithCamelCase()
+    {
+        var preview = new PackageUpdatePreviewResponse(
+            Results:
+            [
+                new PackageUpdateItemResult("npm:lodash@4.17.20", "lodash", PackageUpdateStatus.Updated, "4.17.20", "4.17.21", ["package.json"], "Updated")
+            ],
+            FileDiffs:
+            [
+                new ManifestFileDiff(
+                    "package.json",
+                    Ecosystem.Npm,
+                    "--- a/package.json\n+++ b/package.json",
+                    [new DiffLine(DiffLineKind.Removed, 4, null, "\"lodash\": \"^4.17.20\""), new DiffLine(DiffLineKind.Added, null, 4, "\"lodash\": \"^4.17.21\"")],
+                    Additions: 1,
+                    Deletions: 1)
+            ],
+            HasChanges: true);
+        var previewJson = JsonSerializer.Serialize(preview, JsonOptions);
+        var previewRoundTrip = JsonSerializer.Deserialize<PackageUpdatePreviewResponse>(previewJson, JsonOptions);
+        Assert.NotNull(previewRoundTrip);
+        Assert.True(previewRoundTrip.HasChanges);
+        Assert.Single(previewRoundTrip.FileDiffs);
+        Assert.Equal(DiffLineKind.Added, previewRoundTrip.FileDiffs[0].Lines[1].Kind);
+
+        var verifyReq = new PostUpdateVerifyRequest(
+            RollbackId: "rb-1",
+            Verification: new PostUpdateVerificationOptions(SyncLockfile: true, NpmSyncMode: NpmSyncMode.PackageLockOnly, RunBuild: true, RunTests: true),
+            ModifiedFiles: ["package.json"]);
+        var verifyReqJson = JsonSerializer.Serialize(verifyReq, JsonOptions);
+        var verifyReqRoundTrip = JsonSerializer.Deserialize<PostUpdateVerifyRequest>(verifyReqJson, JsonOptions);
+        Assert.NotNull(verifyReqRoundTrip);
+        Assert.True(verifyReqRoundTrip.Verification.SyncLockfile);
+        Assert.Equal(NpmSyncMode.PackageLockOnly, verifyReqRoundTrip.Verification.NpmSyncMode);
+
+        var emptyAnalysis = new AnalysisResponse(
+            "scan-1",
+            new DateTimeOffset(2026, 12, 27, 0, 0, 0, TimeSpan.Zero),
+            Ecosystem.Npm,
+            "app",
+            null,
+            new AnalysisSummary(0, 0, new Dictionary<RiskLevel, int> { [RiskLevel.Critical] = 0, [RiskLevel.High] = 0, [RiskLevel.Medium] = 0, [RiskLevel.Low] = 0 }, 0),
+            [],
+            []);
+
+        var verifyResp = new PostUpdateVerifyResponse(
+            Verification: new PostUpdateVerificationResult(
+                Succeeded: true,
+                LockfileRefreshed: true,
+                RefreshedLockfiles: ["package-lock.json"],
+                Steps:
+                [
+                    new VerificationCommandResult(
+                        VerificationStepKind.LockfileSync,
+                        Ecosystem.Npm,
+                        ".",
+                        "npm install --package-lock-only",
+                        VerificationStepStatus.Succeeded,
+                        ExitCode: 0,
+                        DurationMs: 250,
+                        Stdout: "ok",
+                        Stderr: "",
+                        OutputTruncated: false,
+                        Message: "Completed")
+                ]),
+            Analysis: emptyAnalysis,
+            RollbackId: "rb-1");
+        var verifyRespJson = JsonSerializer.Serialize(verifyResp, JsonOptions);
+        var verifyRespRoundTrip = JsonSerializer.Deserialize<PostUpdateVerifyResponse>(verifyRespJson, JsonOptions);
+        Assert.NotNull(verifyRespRoundTrip);
+        Assert.True(verifyRespRoundTrip.Verification.LockfileRefreshed);
+        Assert.Equal(VerificationStepStatus.Succeeded, verifyRespRoundTrip.Verification.Steps[0].Status);
+
+        var rollbackReq = new PackageUpdateRollbackRequest("rb-1");
+        var rollbackReqJson = JsonSerializer.Serialize(rollbackReq, JsonOptions);
+        Assert.Equal(rollbackReq, JsonSerializer.Deserialize<PackageUpdateRollbackRequest>(rollbackReqJson, JsonOptions));
+
+        var rollbackResp = new PackageUpdateRollbackResponse("rb-1", ["package.json"], ["package-lock.json"], emptyAnalysis, "Reverted");
+        var rollbackRespJson = JsonSerializer.Serialize(rollbackResp, JsonOptions);
+        var rollbackRespRoundTrip = JsonSerializer.Deserialize<PackageUpdateRollbackResponse>(rollbackRespJson, JsonOptions);
+        Assert.NotNull(rollbackRespRoundTrip);
+        Assert.Equal(["package.json"], rollbackRespRoundTrip.RestoredFiles);
+        Assert.Equal(["package-lock.json"], rollbackRespRoundTrip.RemovedFiles);
     }
 
     private static void AssertEnumValues<TEnum>((TEnum Value, string Literal)[] cases)

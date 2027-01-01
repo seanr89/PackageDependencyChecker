@@ -68,6 +68,9 @@ builder.Services.AddSingleton<IAdvisoryEnrichmentClient, ExploitabilityEnrichmen
 builder.Services.AddSingleton<IChangelogAnalyzer, GitHubChangelogAnalyzer>();
 builder.Services.AddSingleton<IPackageHealthAnalyzer, PackageHealthAnalyzer>();
 builder.Services.AddSingleton<IRiskScoringEngine, RiskScoringEngine>();
+builder.Services.AddSingleton<IUpdateRollbackStore, UpdateRollbackStore>();
+builder.Services.AddSingleton<ICommandExecutionRunner, ProcessCommandExecutionRunner>();
+builder.Services.AddSingleton<IPostUpdateVerificationService, PostUpdateVerificationService>();
 builder.Services.AddSingleton<IPackageUpdaterService, PackageUpdaterService>();
 builder.Services.AddSingleton<IGitCommandRunner, ProcessGitCommandRunner>();
 builder.Services.AddSingleton<IGitWorkflowService, GitWorkflowService>();

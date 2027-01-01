@@ -6,6 +6,7 @@ using System.Xml.Linq;
 using DepAnalyzer.Api.Models;
 using DepAnalyzer.Api.Services.RepoScanner;
 using DepAnalyzer.Api.Services.Scoring;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DepAnalyzer.Api.Services.Updates;
 
@@ -24,18 +25,190 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         WriteIndented = true
     };
 
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     private readonly IRiskScoringEngine _scoringEngine;
+    private readonly IUpdateRollbackStore? _rollbackStore;
+    private readonly IPostUpdateVerificationService? _verificationService;
 
     public PackageUpdaterService(IRiskScoringEngine scoringEngine)
+        : this(scoringEngine, rollbackStore: null, verificationService: null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public PackageUpdaterService(
+        IRiskScoringEngine scoringEngine,
+        IUpdateRollbackStore? rollbackStore,
+        IPostUpdateVerificationService? verificationService)
     {
         ArgumentNullException.ThrowIfNull(scoringEngine);
         _scoringEngine = scoringEngine;
+        _rollbackStore = rollbackStore;
+        _verificationService = verificationService;
+    }
+
+    public async Task<PackageUpdatePreviewResponse> PreviewUpdatesAsync(
+        AnalysisResponse analysis,
+        PackageUpdateRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var staged = await StageUpdatesAsync(analysis, request, cancellationToken).ConfigureAwait(false);
+        return new PackageUpdatePreviewResponse(
+            Results: staged.Results,
+            FileDiffs: staged.FileDiffs,
+            HasChanges: staged.FileDiffs.Count > 0);
     }
 
     public async Task<PackageUpdateResponse> UpdatePackagesAsync(
         AnalysisResponse analysis,
         PackageUpdateRequest request,
         CancellationToken cancellationToken = default)
+    {
+        var staged = await StageUpdatesAsync(analysis, request, cancellationToken).ConfigureAwait(false);
+        var modifiedBuffers = staged.Buffers.Values
+            .Where(b => b.IsModified)
+            .ToList();
+
+        string? rollbackId = null;
+        if (modifiedBuffers.Count > 0)
+        {
+            var fileEntries = await CaptureRollbackEntriesAsync(
+                staged.CanonicalRepoRoot,
+                modifiedBuffers,
+                cancellationToken).ConfigureAwait(false);
+
+            foreach (var buffer in modifiedBuffers)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await File.WriteAllTextAsync(buffer.FullPath, buffer.CurrentContent, Utf8NoBom, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (_rollbackStore is not null)
+            {
+                var snapshot = new UpdateRollbackSnapshot(
+                    RollbackId: string.Empty,
+                    AnalysisId: analysis.AnalysisId,
+                    CanonicalRepoRoot: staged.CanonicalRepoRoot,
+                    PreUpdateAnalysis: analysis,
+                    ModifiedFiles: modifiedBuffers.Select(b => b.RelativePath).ToList(),
+                    UpdatedPackageIds: staged.UpdatedPackageMap.Keys.ToList(),
+                    FileEntries: fileEntries,
+                    CreatedAtUtc: DateTimeOffset.UtcNow);
+                rollbackId = _rollbackStore.Save(snapshot);
+            }
+        }
+
+        var nextPackages = analysis.Packages
+            .Select(pkg => staged.UpdatedPackageMap.TryGetValue(pkg.Id, out var updated) ? updated : pkg)
+            .ToList();
+
+        var updatedAnalysis = staged.UpdatedPackageMap.Count > 0
+            ? AnalysisSummaryRebuilder.Rebuild(analysis, nextPackages)
+            : analysis;
+
+        PostUpdateVerificationResult? verificationResult = null;
+        if (request.Verification?.HasAnyEnabled == true &&
+            _verificationService is not null &&
+            modifiedBuffers.Count > 0)
+        {
+            var verifyResponse = await _verificationService.VerifyAndRefreshAsync(
+                updatedAnalysis,
+                modifiedBuffers.Select(b => b.RelativePath).ToList(),
+                staged.UpdatedPackageMap.Keys.ToList(),
+                request.Verification,
+                rollbackId,
+                cancellationToken).ConfigureAwait(false);
+
+            verificationResult = verifyResponse.Verification;
+            updatedAnalysis = verifyResponse.Analysis;
+        }
+
+        return new PackageUpdateResponse(
+            Results: staged.Results,
+            Analysis: updatedAnalysis,
+            FileDiffs: staged.FileDiffs,
+            RollbackId: rollbackId,
+            Verification: verificationResult);
+    }
+
+    public async Task<PackageUpdateRollbackResponse> RollbackUpdateAsync(
+        AnalysisResponse analysis,
+        PackageUpdateRollbackRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(analysis);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (string.IsNullOrWhiteSpace(request.RollbackId))
+        {
+            throw new ArgumentException("rollbackId is required.", nameof(request));
+        }
+
+        if (_rollbackStore is null ||
+            !_rollbackStore.TryTake(analysis.AnalysisId, request.RollbackId, out var snapshot))
+        {
+            throw new KeyNotFoundException(
+                $"No rollback snapshot '{request.RollbackId}' was found for analysis '{analysis.AnalysisId}'. It may have expired or already been reverted.");
+        }
+
+        var canonicalRepoRoot = RepoPathGuard.ValidateAndCanonicalizeDirectory(snapshot.CanonicalRepoRoot);
+        var restoredFiles = new List<string>();
+        var removedFiles = new List<string>();
+
+        foreach (var entry in snapshot.FileEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!RepoPathGuard.TryResolveSafeFile(canonicalRepoRoot, entry.RelativePath, out var fullPath, out var rejectReason))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot rollback '{entry.RelativePath}': {rejectReason}");
+            }
+
+            if (File.Exists(fullPath) && RepoPathGuard.IsReparsePointOrSymlink(new FileInfo(fullPath)))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot rollback '{entry.RelativePath}': target file is a symlink or reparse point.");
+            }
+
+            if (entry.Existed)
+            {
+                if (entry.OriginalBytes is null)
+                {
+                    continue;
+                }
+
+                await File.WriteAllBytesAsync(fullPath, entry.OriginalBytes, cancellationToken)
+                    .ConfigureAwait(false);
+                restoredFiles.Add(entry.RelativePath);
+            }
+            else if (File.Exists(fullPath))
+            {
+                File.Delete(fullPath);
+                removedFiles.Add(entry.RelativePath);
+            }
+        }
+
+        var totalAffected = restoredFiles.Count + removedFiles.Count;
+        var message = totalAffected == 0
+            ? "No files needed to be restored."
+            : $"Reverted {restoredFiles.Count} modified file(s)" +
+              (removedFiles.Count > 0 ? $" and removed {removedFiles.Count} generated file(s)." : ".");
+
+        return new PackageUpdateRollbackResponse(
+            RollbackId: snapshot.RollbackId,
+            RestoredFiles: restoredFiles,
+            RemovedFiles: removedFiles,
+            Analysis: snapshot.PreUpdateAnalysis,
+            Message: message);
+    }
+
+    private async Task<StagedUpdateBatch> StageUpdatesAsync(
+        AnalysisResponse analysis,
+        PackageUpdateRequest request,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(analysis);
         ArgumentNullException.ThrowIfNull(request);
@@ -55,6 +228,7 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         var packagesById = analysis.Packages.ToDictionary(p => p.Id, StringComparer.Ordinal);
         var updatedPackageMap = new Dictionary<string, PackageAnalysisResult>(StringComparer.Ordinal);
         var results = new List<PackageUpdateItemResult>(request.Packages.Count);
+        var buffers = new Dictionary<string, FileEditBuffer>(RepoPathGuard.PathComparer);
 
         foreach (var target in request.Packages)
         {
@@ -94,23 +268,26 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
                 var targetManifestFile = pkg.ManifestFile ?? analysis.PrimaryManifestFile;
                 var modifiedFiles = pkg.Ecosystem switch
                 {
-                    Ecosystem.Npm => await UpdateNpmManifestAsync(
+                    Ecosystem.Npm => await StageNpmManifestAsync(
                         canonicalRepoRoot,
                         targetManifestFile,
                         pkg,
                         resolvedTargetVersion,
+                        buffers,
                         cancellationToken).ConfigureAwait(false),
-                    Ecosystem.NuGet => await UpdateNuGetManifestAsync(
+                    Ecosystem.NuGet => await StageNuGetManifestAsync(
                         canonicalRepoRoot,
                         targetManifestFile,
                         pkg,
                         resolvedTargetVersion,
+                        buffers,
                         cancellationToken).ConfigureAwait(false),
-                    Ecosystem.Docker => await UpdateDockerfileManifestAsync(
+                    Ecosystem.Docker => await StageDockerfileManifestAsync(
                         canonicalRepoRoot,
                         targetManifestFile,
                         pkg,
                         resolvedTargetVersion,
+                        buffers,
                         cancellationToken).ConfigureAwait(false),
                     _ => throw new NotSupportedException($"Unsupported ecosystem '{pkg.Ecosystem}'.")
                 };
@@ -156,8 +333,153 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             }
         }
 
-        var updatedAnalysis = RebuildAnalysisResponse(analysis, updatedPackageMap);
-        return new PackageUpdateResponse(results, updatedAnalysis);
+        var fileDiffs = new List<ManifestFileDiff>();
+        foreach (var buffer in buffers.Values)
+        {
+            if (!buffer.IsModified)
+            {
+                continue;
+            }
+
+            var diff = ManifestDiffBuilder.BuildDiff(
+                buffer.RelativePath,
+                buffer.Ecosystem,
+                buffer.OriginalContent,
+                buffer.CurrentContent);
+
+            if (diff is not null)
+            {
+                fileDiffs.Add(diff);
+            }
+        }
+
+        return new StagedUpdateBatch(canonicalRepoRoot, results, updatedPackageMap, buffers, fileDiffs);
+    }
+
+    private static async Task<List<FileRollbackEntry>> CaptureRollbackEntriesAsync(
+        string canonicalRepoRoot,
+        IReadOnlyList<FileEditBuffer> modifiedBuffers,
+        CancellationToken cancellationToken)
+    {
+        var entries = new List<FileRollbackEntry>();
+        var seenRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var buffer in modifiedBuffers)
+        {
+            if (!seenRelPaths.Add(buffer.RelativePath))
+            {
+                continue;
+            }
+
+            var bytes = await File.ReadAllBytesAsync(buffer.FullPath, cancellationToken).ConfigureAwait(false);
+            entries.Add(new FileRollbackEntry(buffer.RelativePath, Existed: true, OriginalBytes: bytes));
+        }
+
+        // Also snapshot companion lockfiles so rollback reverts post-update lockfile sync.
+        foreach (var buffer in modifiedBuffers)
+        {
+            var dir = Path.GetDirectoryName(buffer.FullPath);
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                continue;
+            }
+
+            if (buffer.Ecosystem == Ecosystem.Npm)
+            {
+                await TryCaptureCompanionFileAsync(
+                    canonicalRepoRoot,
+                    Path.Combine(dir, "package-lock.json"),
+                    seenRelPaths,
+                    entries,
+                    cancellationToken).ConfigureAwait(false);
+
+                var rootLock = Path.Combine(canonicalRepoRoot, "package-lock.json");
+                if (!string.Equals(Path.GetFullPath(rootLock), Path.GetFullPath(Path.Combine(dir, "package-lock.json")), RepoPathGuard.PathComparison) &&
+                    File.Exists(rootLock))
+                {
+                    await TryCaptureCompanionFileAsync(
+                        canonicalRepoRoot,
+                        rootLock,
+                        seenRelPaths,
+                        entries,
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+            else if (buffer.Ecosystem == Ecosystem.NuGet &&
+                     buffer.FullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            {
+                await TryCaptureCompanionFileAsync(
+                    canonicalRepoRoot,
+                    Path.Combine(dir, "packages.lock.json"),
+                    seenRelPaths,
+                    entries,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return entries;
+    }
+
+    private static async Task TryCaptureCompanionFileAsync(
+        string canonicalRepoRoot,
+        string fullPath,
+        HashSet<string> seenRelPaths,
+        List<FileRollbackEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var relPath = RepoPathGuard.ToRelativeNormalizedPath(canonicalRepoRoot, fullPath);
+        if (!RepoPathGuard.TryResolveSafeFile(canonicalRepoRoot, relPath, out var safePath, out _))
+        {
+            return;
+        }
+
+        if (!seenRelPaths.Add(relPath))
+        {
+            return;
+        }
+
+        if (!File.Exists(safePath))
+        {
+            entries.Add(new FileRollbackEntry(relPath, Existed: false, OriginalBytes: null));
+            return;
+        }
+
+        var info = new FileInfo(safePath);
+        if (RepoPathGuard.IsReparsePointOrSymlink(info) ||
+            info.Length > UpdateRollbackStore.MaxSnapshotFileSizeBytes)
+        {
+            return;
+        }
+
+        var bytes = await File.ReadAllBytesAsync(safePath, cancellationToken).ConfigureAwait(false);
+        entries.Add(new FileRollbackEntry(relPath, Existed: true, OriginalBytes: bytes));
+    }
+
+    private static async Task<FileEditBuffer> LoadBufferAsync(
+        string canonicalRepoRoot,
+        string fullPath,
+        Ecosystem ecosystem,
+        Dictionary<string, FileEditBuffer> buffers,
+        CancellationToken cancellationToken)
+    {
+        var normalizedFullPath = Path.GetFullPath(fullPath);
+        if (buffers.TryGetValue(normalizedFullPath, out var existing))
+        {
+            return existing;
+        }
+
+        var fileInfo = new FileInfo(normalizedFullPath);
+        if (RepoPathGuard.IsReparsePointOrSymlink(fileInfo))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to modify symlink or reparse point: '{RepoPathGuard.ToRelativeNormalizedPath(canonicalRepoRoot, normalizedFullPath)}'.");
+        }
+
+        var raw = await File.ReadAllTextAsync(normalizedFullPath, cancellationToken).ConfigureAwait(false);
+        var relPath = RepoPathGuard.ToRelativeNormalizedPath(canonicalRepoRoot, normalizedFullPath);
+        var buffer = new FileEditBuffer(normalizedFullPath, relPath, ecosystem, raw, raw);
+        buffers[normalizedFullPath] = buffer;
+        return buffer;
     }
 
     private static string ResolveTargetVersion(PackageAnalysisResult pkg, string? requestedTargetVersion)
@@ -175,11 +497,12 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         return pkg.LatestVersion;
     }
 
-    private static async Task<IReadOnlyList<string>> UpdateNpmManifestAsync(
+    private static async Task<IReadOnlyList<string>> StageNpmManifestAsync(
         string canonicalRepoRoot,
         string? primaryManifestFile,
         PackageAnalysisResult pkg,
         string targetVersion,
+        Dictionary<string, FileEditBuffer> buffers,
         CancellationToken cancellationToken)
     {
         var packageJsonFullPath = ResolveNpmPackageJsonPath(canonicalRepoRoot, primaryManifestFile);
@@ -189,8 +512,10 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
                 "Could not locate package.json in the local repository to apply the update.");
         }
 
-        var rawJson = await File.ReadAllTextAsync(packageJsonFullPath, cancellationToken).ConfigureAwait(false);
-        var rootNode = JsonNode.Parse(rawJson) as JsonObject
+        var buffer = await LoadBufferAsync(canonicalRepoRoot, packageJsonFullPath, Ecosystem.Npm, buffers, cancellationToken)
+            .ConfigureAwait(false);
+
+        var rootNode = JsonNode.Parse(buffer.CurrentContent) as JsonObject
             ?? throw new InvalidOperationException("package.json does not contain a valid JSON object.");
 
         var updated = false;
@@ -228,12 +553,8 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             return [];
         }
 
-        var formatted = rootNode.ToJsonString(IndentedJsonOptions) + Environment.NewLine;
-        await File.WriteAllTextAsync(packageJsonFullPath, formatted, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken)
-            .ConfigureAwait(false);
-
-        var relativePath = Path.GetRelativePath(canonicalRepoRoot, packageJsonFullPath).Replace('\\', '/');
-        return [relativePath];
+        buffer.CurrentContent = rootNode.ToJsonString(IndentedJsonOptions) + Environment.NewLine;
+        return [buffer.RelativePath];
     }
 
     private static string? ResolveNpmPackageJsonPath(string canonicalRepoRoot, string? primaryManifestFile)
@@ -273,11 +594,12 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         return targetVersion;
     }
 
-    private static async Task<IReadOnlyList<string>> UpdateNuGetManifestAsync(
+    private static async Task<IReadOnlyList<string>> StageNuGetManifestAsync(
         string canonicalRepoRoot,
         string? primaryManifestFile,
         PackageAnalysisResult pkg,
         string targetVersion,
+        Dictionary<string, FileEditBuffer> buffers,
         CancellationToken cancellationToken)
     {
         var csprojFullPath = ResolveCsprojPath(canonicalRepoRoot, primaryManifestFile);
@@ -287,8 +609,9 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
                 "Could not locate the .csproj file in the local repository to apply the update.");
         }
 
-        var csprojText = await File.ReadAllTextAsync(csprojFullPath, cancellationToken).ConfigureAwait(false);
-        var csprojDoc = XDocument.Parse(csprojText, LoadOptions.PreserveWhitespace);
+        var csprojBuffer = await LoadBufferAsync(canonicalRepoRoot, csprojFullPath, Ecosystem.NuGet, buffers, cancellationToken)
+            .ConfigureAwait(false);
+        var csprojDoc = XDocument.Parse(csprojBuffer.CurrentContent, LoadOptions.PreserveWhitespace);
 
         var modifiedFiles = new List<string>();
         var matchedReference = false;
@@ -329,8 +652,8 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
 
         if (updatedInCsproj)
         {
-            await SaveXDocumentAsync(csprojFullPath, csprojDoc, cancellationToken).ConfigureAwait(false);
-            modifiedFiles.Add(Path.GetRelativePath(canonicalRepoRoot, csprojFullPath).Replace('\\', '/'));
+            csprojBuffer.CurrentContent = RenderXDocument(csprojDoc);
+            modifiedFiles.Add(csprojBuffer.RelativePath);
             return modifiedFiles;
         }
 
@@ -339,14 +662,14 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             var cpmPath = FindDirectoryPackagesProps(canonicalRepoRoot, Path.GetDirectoryName(csprojFullPath));
             if (cpmPath is not null)
             {
-                var cpmUpdated = await UpdateDirectoryPackagesPropsAsync(
-                    cpmPath,
-                    pkg.Name,
-                    targetVersion,
-                    cancellationToken).ConfigureAwait(false);
-                if (cpmUpdated)
+                var cpmBuffer = await LoadBufferAsync(canonicalRepoRoot, cpmPath, Ecosystem.NuGet, buffers, cancellationToken)
+                    .ConfigureAwait(false);
+                var cpmDoc = XDocument.Parse(cpmBuffer.CurrentContent, LoadOptions.PreserveWhitespace);
+
+                if (UpdateDirectoryPackagesPropsDoc(cpmDoc, pkg.Name, targetVersion))
                 {
-                    modifiedFiles.Add(Path.GetRelativePath(canonicalRepoRoot, cpmPath).Replace('\\', '/'));
+                    cpmBuffer.CurrentContent = RenderXDocument(cpmDoc);
+                    modifiedFiles.Add(cpmBuffer.RelativePath);
                     return modifiedFiles;
                 }
             }
@@ -355,15 +678,11 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         return modifiedFiles;
     }
 
-    private static async Task<bool> UpdateDirectoryPackagesPropsAsync(
-        string cpmPath,
+    private static bool UpdateDirectoryPackagesPropsDoc(
+        XDocument cpmDoc,
         string packageName,
-        string targetVersion,
-        CancellationToken cancellationToken)
+        string targetVersion)
     {
-        var cpmText = await File.ReadAllTextAsync(cpmPath, cancellationToken).ConfigureAwait(false);
-        var cpmDoc = XDocument.Parse(cpmText, LoadOptions.PreserveWhitespace);
-
         var updated = false;
         foreach (var element in cpmDoc.Descendants().Where(e =>
                      string.Equals(e.Name.LocalName, "PackageVersion", StringComparison.OrdinalIgnoreCase)))
@@ -396,19 +715,15 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             }
         }
 
-        if (updated)
-        {
-            await SaveXDocumentAsync(cpmPath, cpmDoc, cancellationToken).ConfigureAwait(false);
-        }
-
         return updated;
     }
 
-    private static async Task<IReadOnlyList<string>> UpdateDockerfileManifestAsync(
+    private static async Task<IReadOnlyList<string>> StageDockerfileManifestAsync(
         string canonicalRepoRoot,
         string? primaryManifestFile,
         PackageAnalysisResult pkg,
         string targetVersion,
+        Dictionary<string, FileEditBuffer> buffers,
         CancellationToken cancellationToken)
     {
         if (!pkg.IsDirect)
@@ -423,14 +738,15 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
                 "Could not locate the Dockerfile in the local repository to apply the update.");
         }
 
-        var content = await File.ReadAllTextAsync(dockerFilePath, cancellationToken).ConfigureAwait(false);
+        var buffer = await LoadBufferAsync(canonicalRepoRoot, dockerFilePath, Ecosystem.Docker, buffers, cancellationToken)
+            .ConfigureAwait(false);
         var escapedImage = Regex.Escape(pkg.Name);
         var fromPattern = new Regex(
             $@"^(?<prefix>\s*FROM\s+(?:--\S+\s+)*)(?<image>{escapedImage})(?::(?<tag>[^\s@]+))?(?<digest>@sha256:[a-fA-F0-9]+)?(?<suffix>(?:\s+AS\s+\S+)?\s*)$",
             RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
         var updated = false;
-        var nextContent = fromPattern.Replace(content, match =>
+        var nextContent = fromPattern.Replace(buffer.CurrentContent, match =>
         {
             updated = true;
             return $"{match.Groups["prefix"].Value}{match.Groups["image"].Value}:{targetVersion}{match.Groups["suffix"].Value}";
@@ -441,15 +757,8 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
             return [];
         }
 
-        await File.WriteAllTextAsync(
-                dockerFilePath,
-                nextContent,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-                cancellationToken)
-            .ConfigureAwait(false);
-
-        var relativePath = Path.GetRelativePath(canonicalRepoRoot, dockerFilePath).Replace('\\', '/');
-        return [relativePath];
+        buffer.CurrentContent = nextContent;
+        return [buffer.RelativePath];
     }
 
     private static string? ResolveDockerfilePath(string canonicalRepoRoot, string? primaryManifestFile)
@@ -548,7 +857,7 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         while (!string.IsNullOrWhiteSpace(current))
         {
             var normalizedCurrent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(current));
-            var isAtRoot = string.Equals(normalizedCurrent, normalizedRoot, StringComparison.OrdinalIgnoreCase);
+            var isAtRoot = string.Equals(normalizedCurrent, normalizedRoot, RepoPathGuard.PathComparison);
             if (!isAtRoot && !RepoPathGuard.IsUnderRoot(canonicalRepoRoot, normalizedCurrent))
             {
                 break;
@@ -571,22 +880,10 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         return null;
     }
 
-    private static async Task SaveXDocumentAsync(
-        string fullPath,
-        XDocument document,
-        CancellationToken cancellationToken)
-    {
-        var content = document.Declaration is not null
+    private static string RenderXDocument(XDocument document) =>
+        document.Declaration is not null
             ? $"{document.Declaration}{Environment.NewLine}{document}"
             : document.ToString(SaveOptions.DisableFormatting);
-
-        await File.WriteAllTextAsync(
-                fullPath,
-                content,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-                cancellationToken)
-            .ConfigureAwait(false);
-    }
 
     private PackageAnalysisResult BuildUpdatedPackageResult(
         PackageAnalysisResult existing,
@@ -596,7 +893,13 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         var jump = _scoringEngine.ComputeSemVerJump(newCurrentVersion, existing.LatestVersion);
         var isUpToDate = jump == SemVerJump.None;
 
-        var remainingAdvisories = isUpToDate ? [] : existing.SecurityAdvisories;
+        var remainingAdvisories = isUpToDate
+            ? []
+            : existing.SecurityAdvisories
+                .Where(adv =>
+                    string.IsNullOrWhiteSpace(adv.FixedInVersion) ||
+                    _scoringEngine.ComputeSemVerJump(newCurrentVersion, adv.FixedInVersion) != SemVerJump.None)
+                .ToList();
         var remainingBreaking = isUpToDate ? [] : existing.BreakingChanges;
 
         var scoring = _scoringEngine.Score(new RiskScoringInput(
@@ -624,77 +927,27 @@ public sealed partial class PackageUpdaterService : IPackageUpdaterService
         };
     }
 
-    private static AnalysisResponse RebuildAnalysisResponse(
-        AnalysisResponse original,
-        Dictionary<string, PackageAnalysisResult> updatedPackageMap)
+    private sealed class FileEditBuffer(
+        string fullPath,
+        string relativePath,
+        Ecosystem ecosystem,
+        string originalContent,
+        string currentContent)
     {
-        if (updatedPackageMap.Count == 0)
-        {
-            return original;
-        }
-
-        var nextPackages = original.Packages
-            .Select(pkg => updatedPackageMap.TryGetValue(pkg.Id, out var updated) ? updated : pkg)
-            .ToList();
-
-        var nextSummary = ComputeSummary(nextPackages);
-        IReadOnlyList<ProjectAnalysisSummary>? nextProjects = null;
-        if (original.Projects is { Count: > 0 })
-        {
-            nextProjects = original.Projects
-                .Select(project =>
-                {
-                    var projectPackages = nextPackages
-                        .Where(p => string.Equals(p.ManifestId, project.ManifestId, StringComparison.Ordinal))
-                        .ToList();
-                    return project with { Summary = ComputeSummary(projectPackages) };
-                })
-                .ToList();
-        }
-
-        return original with
-        {
-            Summary = nextSummary,
-            Packages = nextPackages,
-            Projects = nextProjects
-        };
+        public string FullPath { get; } = fullPath;
+        public string RelativePath { get; } = relativePath;
+        public Ecosystem Ecosystem { get; } = ecosystem;
+        public string OriginalContent { get; } = originalContent;
+        public string CurrentContent { get; set; } = currentContent;
+        public bool IsModified => !string.Equals(OriginalContent, CurrentContent, StringComparison.Ordinal);
     }
 
-    private static AnalysisSummary ComputeSummary(IReadOnlyList<PackageAnalysisResult> packages)
-    {
-        var riskCounts = new Dictionary<RiskLevel, int>
-        {
-            [RiskLevel.Critical] = 0,
-            [RiskLevel.High] = 0,
-            [RiskLevel.Medium] = 0,
-            [RiskLevel.Low] = 0
-        };
-
-        var upgradeableCount = 0;
-        var remainingAdvisoryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var pkg in packages)
-        {
-            riskCounts[pkg.RiskLevel]++;
-            if (pkg.SemVerJump != SemVerJump.None)
-            {
-                upgradeableCount++;
-                foreach (var advisory in pkg.SecurityAdvisories)
-                {
-                    if (!string.IsNullOrWhiteSpace(advisory.FixedInVersion))
-                    {
-                        remainingAdvisoryIds.Add(advisory.Id);
-                    }
-                }
-            }
-        }
-
-        return new AnalysisSummary(
-            TotalPackages: packages.Count,
-            UpgradeablePackages: upgradeableCount,
-            RiskCounts: riskCounts,
-            TotalCvesFixedByUpgrades: remainingAdvisoryIds.Count);
-    }
+    private sealed record StagedUpdateBatch(
+        string CanonicalRepoRoot,
+        List<PackageUpdateItemResult> Results,
+        Dictionary<string, PackageAnalysisResult> UpdatedPackageMap,
+        Dictionary<string, FileEditBuffer> Buffers,
+        List<ManifestFileDiff> FileDiffs);
 
     [GeneratedRegex(@"^(?<prefix>\^|~|>=|<=|>|<|=)\s*\d", RegexOptions.CultureInvariant)]
     private static partial Regex NpmRangePrefixRegex();

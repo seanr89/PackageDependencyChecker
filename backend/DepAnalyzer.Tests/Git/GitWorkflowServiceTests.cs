@@ -324,6 +324,12 @@ public sealed class GitWorkflowServiceTests
     private sealed class StubUpdater(
         Func<AnalysisResponse, PackageUpdateRequest, PackageUpdateResponse>? handler = null) : IPackageUpdaterService
     {
+        public Task<PackageUpdatePreviewResponse> PreviewUpdatesAsync(
+            AnalysisResponse analysis,
+            PackageUpdateRequest request,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PackageUpdatePreviewResponse([], [], false));
+
         public Task<PackageUpdateResponse> UpdatePackagesAsync(
             AnalysisResponse analysis,
             PackageUpdateRequest request,
@@ -336,6 +342,12 @@ public sealed class GitWorkflowServiceTests
 
             return Task.FromResult(new PackageUpdateResponse([], analysis));
         }
+
+        public Task<PackageUpdateRollbackResponse> RollbackUpdateAsync(
+            AnalysisResponse analysis,
+            PackageUpdateRollbackRequest request,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PackageUpdateRollbackResponse(request.RollbackId, [], [], analysis, "Rolled back."));
     }
 
     private sealed class TempDir : IDisposable

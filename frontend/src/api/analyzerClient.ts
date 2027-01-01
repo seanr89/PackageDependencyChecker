@@ -6,8 +6,13 @@ import type {
   CreateQuickWinsBranchResponse,
   DirectoryPickResponse,
   GitRepoStatusResponse,
+  PackageUpdatePreviewResponse,
   PackageUpdateRequest,
   PackageUpdateResponse,
+  PackageUpdateRollbackRequest,
+  PackageUpdateRollbackResponse,
+  PostUpdateVerifyRequest,
+  PostUpdateVerifyResponse,
   ReportExportRequest,
   RepoDiscoveryResponse,
 } from '../types/analysis';
@@ -281,6 +286,75 @@ export async function updateAnalysisPackages(
   }
 
   return (await response.json()) as PackageUpdateResponse;
+}
+
+export async function previewPackageUpdates(
+  analysisId: string,
+  request: PackageUpdateRequest,
+): Promise<PackageUpdatePreviewResponse> {
+  const response = await fetch(
+    buildUrl(`/api/analysis/${encodeURIComponent(analysisId)}/update/preview`),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as PackageUpdatePreviewResponse;
+}
+
+export async function verifyPackageUpdates(
+  analysisId: string,
+  request: PostUpdateVerifyRequest,
+): Promise<PostUpdateVerifyResponse> {
+  const response = await fetch(
+    buildUrl(`/api/analysis/${encodeURIComponent(analysisId)}/update/verify`),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as PostUpdateVerifyResponse;
+}
+
+export async function rollbackPackageUpdates(
+  analysisId: string,
+  request: PackageUpdateRollbackRequest,
+): Promise<PackageUpdateRollbackResponse> {
+  const response = await fetch(
+    buildUrl(`/api/analysis/${encodeURIComponent(analysisId)}/update/rollback`),
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseErrorResponse(response);
+  }
+
+  return (await response.json()) as PackageUpdateRollbackResponse;
 }
 
 export async function getGitRepoStatus(
